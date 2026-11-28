@@ -4,7 +4,7 @@ Central API router that aggregates all domain route handlers.
 
 from fastapi import APIRouter
 
-from backend.api import auth, expenses, financial_summary, health, imports, invoices, lookups, transactions
+from backend.api import auth, chat, expenses, financial_summary, health, imports, invoices, lookups, transactions
 
 api_router = APIRouter()
 
@@ -25,3 +25,6 @@ api_router.include_router(lookups.router)
 
 # Register Day 5 Financial Summary API under /api
 api_router.include_router(financial_summary.router)
+
+# Register Day 8 Chat Orchestration API under /api/chat
+api_router.include_router(chat.router)

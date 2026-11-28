@@ -64,6 +64,15 @@ class Settings(BaseSettings):
     FINANCE_ENGINE_MODE: str = "auto"  # "auto" | "engine" | "interim"
     FINANCE_ENGINE_TIMEOUT_SECONDS: float = 20.0
 
+    # Chat Orchestration Hardening Settings (Day 8)
+    CHAT_TIMEOUT_SECONDS: int = 60
+    CHAT_MAX_CONCURRENCY: int = 4
+    CHAT_QUEUE_WAIT_SECONDS: int = 5
+    CHAT_RATE_LIMIT_PER_MINUTE: int = 20
+    CHAT_DAILY_LIMIT_PER_BUSINESS: int = 200
+    CHAT_HISTORY_MAX_TURNS: int = 10
+    CHAT_HISTORY_MAX_CHARS: int = 12000
+
     model_config = SettingsConfigDict(
         env_file=DOTENV_PATH,
         env_file_encoding="utf-8",

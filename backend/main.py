@@ -91,12 +91,14 @@ def create_app() -> FastAPI:
             413: "REQUEST_ENTITY_TOO_LARGE",
             415: "UNSUPPORTED_MEDIA_TYPE",
             422: "UNPROCESSABLE_ENTITY",
+            429: "TOO_MANY_REQUESTS",
             500: "INTERNAL_SERVER_ERROR",
             503: "SERVICE_UNAVAILABLE",
         }
         err_code = code_map.get(exc.status_code, f"HTTP_{exc.status_code}")
 
         if isinstance(exc.detail, dict):
+            err_code = str(exc.detail.get("code") or err_code)
             msg = exc.detail.get("message", "HTTP Error")
             details = exc.detail
         else:
