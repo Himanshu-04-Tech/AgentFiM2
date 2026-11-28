@@ -54,6 +54,10 @@ Every response also includes the `X-Request-ID` correlation header and security 
 | `GET` | `/api/financial-summary` | Get financial summary for the authenticated user's business (convenience alias) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `FinancialSummaryResponse`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
 | `POST` | `/api/chat` | Send a natural-language finance question to the multi-agent assistant | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | `ChatRequest` | 200: `ChatResponse`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
 | `GET` | `/api/chat/status` | Check chat graph availability, LLM key configuration, and quota limits | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `ChatStatusResponse` | 401, 422, 500 | **STABLE** |
+| `GET` | `/api/conversations` | List caller's own conversations (newest first) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `Page_ConversationListItem_`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
+| `GET` | `/api/conversations/{conversation_id}` | Get conversation metadata and ordered messages (paginated by seq ascending) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `ConversationDetailResponse`, 422: `HTTPValidationError` | 401, 404, 422, 500 | **STABLE** |
+| `PATCH` | `/api/conversations/{conversation_id}` | Rename or archive/unarchive caller's own conversation | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | `ConversationUpdateRequest` | 200: `ConversationRead`, 422: `HTTPValidationError` | 401, 404, 422, 500 | **STABLE** |
+| `DELETE` | `/api/conversations/{conversation_id}` | Permanently delete caller's own conversation and its messages | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 204: `JSON`, 422: `HTTPValidationError` | 401, 404, 422, 500 | **STABLE** |
 
 ---
 

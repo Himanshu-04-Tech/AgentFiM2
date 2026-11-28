@@ -1,6 +1,6 @@
-# Conversation State Design Note (Day 9 Preview)
+# Conversation State Design Note (Day 9 Finalized — Option B)
 
-> **Status**: Design Note Only (No database tables created on Day 8; implementation scheduled for Day 9).
+> **Status**: **Implemented on Day 9 (Migration `0004_conversations`)**. Option (b) Persisted Conversations is active; `POST /api/chat` keeps the exact 7-field response body and returns `X-Conversation-Id` as a CORS-exposed header.
 
 ---
 

@@ -384,6 +384,33 @@ python backend/scripts/smoke_chat_e2e.py --cleanup --yes
 python -m pytest tests/test_backend_chat_unit.py tests/test_backend_chat_integration.py
 ```
 
+---
+
+## 14. Persisted Conversations & Retention (Day 9)
+
+Server-side multi-turn conversation persistence (`conversations` + `conversation_messages`, migration `0004_conversations`) with user-private scoping (`(business_id, user_id)`), `SELECT ... FOR UPDATE` turn locking, and `X-Conversation-Id` header propagation.
+
+### Additional Configuration Settings (`.env`)
+- `CHAT_MAX_MESSAGES_PER_CONVERSATION=200`: Maximum persisted messages per conversation (`409 CONVERSATION_FULL`).
+- `CHAT_RETENTION_DAYS=30`: Retention window used by the purge job.
+
+### Retention Purge & Conversation Smoke Scripts
+```bash
+# Dry-run retention purge (prints eligible count only)
+python backend/scripts/purge_old_conversations.py --dry-run
+
+# Execute retention purge
+python backend/scripts/purge_old_conversations.py --yes
+
+# Run offline/fake multi-turn conversation E2E smoke check (0 OpenAI credits)
+python backend/scripts/smoke_conversation_e2e.py
+python backend/scripts/smoke_conversation_e2e.py --cleanup --yes
+
+# Run conversation unit & integration suites
+python -m pytest tests/test_backend_conversation_unit.py tests/test_backend_conversation_integration.py
+```
+
+
 
 
 

@@ -285,3 +285,20 @@ Path `business_id` must match the caller's JWT token claim. Mismatches return `4
 ### 5.2 Convenience Alias: `GET /api/financial-summary`
 Same response contract and query parameters, automatically scoped to the authenticated caller's `business_id`.
 
+---
+
+## 6. Chat & Persisted Conversations (Days 8–9)
+
+### 6.1 Chat Orchestration
+- `POST /api/chat`: Accepts `{ message, conversation_id?, conversation_history? }`. Returns the exact 7-field `ChatResponse` and sets the CORS-exposed **`X-Conversation-Id`** response header. Server ignores client-supplied `conversation_history` and loads persisted non-fallback history turns when `conversation_id` is present.
+- `GET /api/chat/status`: Returns `{ graph_available, llm_configured, limits }`.
+
+### 6.2 User-Private Conversations (`/api/conversations*`)
+All conversation endpoints are strictly scoped to **`(business_id, user_id)`** from the caller's JWT. Even an `owner` or `admin` in the same business receives `404 CONVERSATION_NOT_FOUND` for another user's private conversation.
+
+- `GET /api/conversations?include_archived=false&limit=50&offset=0` -> `Page[ConversationListItem]` ordered by `last_message_at DESC NULLS LAST, created_at DESC`.
+- `GET /api/conversations/{conversation_id}` -> `ConversationDetailResponse` (`conversation` + ordered `messages`). Assistant messages include `structured` (the 7-field JSON) so the frontend can rehydrate rich evidence/recommendations cards on reload.
+- `PATCH /api/conversations/{conversation_id}` -> Update `title` (1..80 chars) and/or `is_archived`.
+- `DELETE /api/conversations/{conversation_id}` -> Hard-deletes the conversation and cascades to `conversation_messages`, returning `204 No Content`.
+
+

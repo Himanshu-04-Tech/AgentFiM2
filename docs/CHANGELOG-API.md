@@ -40,6 +40,18 @@ As of **Day 6 (Contract Freeze v1.0.0)**, all routes marked `STABLE` in `docs/ap
 
 ## Release History
 
+### [1.2.0] - 2026-11-28 (Day 9 Additive Persisted Conversations)
+
+#### Added (Non-Breaking)
+- **`POST /api/chat` `conversation_id` & `X-Conversation-Id`**: Added optional `conversation_id: UUID | null` to `ChatRequest` and CORS-exposed `X-Conversation-Id` response header while keeping the exact 7-field `ChatResponse` body unchanged. Server builds history from persisted non-fallback turns and ignores client-supplied `conversation_history`.
+- **User-Private Conversation Endpoints**:
+  - `GET /api/conversations` (`Page[ConversationListItem]`, optional `include_archived`, `limit`, `offset`)
+  - `GET /api/conversations/{conversation_id}` (`ConversationDetailResponse` with ordered `messages` including `structured`)
+  - `PATCH /api/conversations/{conversation_id}` (rename `title` / toggle `is_archived`)
+  - `DELETE /api/conversations/{conversation_id}` (`204 No Content`, cascades to messages)
+- **Concurrency & Quota Guards**: `409 CONVERSATION_BUSY` (`SELECT ... FOR UPDATE` + stale lock recovery), `409 CONVERSATION_FULL` (`CHAT_MAX_MESSAGES_PER_CONVERSATION=200`), `404 CONVERSATION_NOT_FOUND`, and `503 USER_MESSAGE_PERSISTENCE_FAILED`.
+- **Migration `0004_conversations`**: Added `conversations` and `conversation_messages` tables with RLS enabled and composite tenant/user indexes, plus `backend/scripts/purge_old_conversations.py` (`CHAT_RETENTION_DAYS=30`).
+
 ### [1.1.0] - 2026-11-28 (Day 8 Additive Chat Orchestration)
 
 #### Added (Non-Breaking)
