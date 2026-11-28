@@ -4,7 +4,8 @@ Strictly enforces the 7-field output contract defined in graph/workflow/chat.py.
 """
 
 import re
-from typing import Any, List, Literal
+from typing import Any, List, Literal, Optional
+import uuid
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Control characters except \n, \r, \t (always strip NUL \x00 and C0/C1 controls)
@@ -46,6 +47,7 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message: str = Field(..., min_length=1, max_length=4000)
+    conversation_id: Optional[uuid.UUID] = None
     conversation_history: List[ChatHistoryItem] = Field(default_factory=list, max_length=20)
 
     @field_validator("message", mode="before")

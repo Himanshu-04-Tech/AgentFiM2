@@ -29,6 +29,11 @@ from backend.database.session import SessionLocal
 from backend.models.businesses import Business
 from backend.schemas.chat import ChatHistoryItem, ChatLimitsInfo, ChatRequest, ChatResponse, ChatStatusResponse
 from backend.services.audit_service import count_recent_events, record_event
+from backend.services.conversation_service import (
+    begin_conversation_turn,
+    finish_conversation_turn,
+    release_processing_lock,
+)
 
 SAFE_FAILURE_MESSAGE = "I could not complete this request right now. Please try again."
 BUSY_FALLBACK_MESSAGE = "The assistant is currently busy handling other requests. Please retry in a moment."
@@ -207,6 +212,7 @@ def _record_chat_audit(
     business_id_str: str,
     user_id_str: str,
     metadata: Dict[str, Any],
+    event_type: str = "chat.query",
 ) -> None:
     """Persist metadata-only audit_events row using a fresh short-lived DB session."""
     try:
@@ -225,7 +231,7 @@ def _record_chat_audit(
         record_event(
             db,
             business_id=biz_uuid,
-            event_type="chat.query",
+            event_type=event_type,
             actor_type="user",
             actor_id=actor_uuid,
             metadata=metadata,
@@ -282,17 +288,21 @@ def execute_chat_query(
     current_user: TokenPayload,
     request_id: str,
     db: Optional[Session] = None,
-) -> ChatResponse:
+) -> Tuple[ChatResponse, Optional[uuid.UUID]]:
     """
-    Orchestrate one authenticated chat query safely.
+    Orchestrate one authenticated chat query safely with Option B persisted conversations.
     - Rate limit & daily cap raise HTTP 429 with Retry-After.
-    - Everything after validation never raises: failures return safe 7-field fallback HTTP 200.
+    - Ownership/lock/quota checks raise HTTP 404 or 409.
+    - Failure to persist the initial user message raises HTTP 503.
+    - Everything after validation/user-save never raises: failures return safe 7-field fallback HTTP 200.
+    Returns (ChatResponse, conversation_id).
     """
     t0 = time.perf_counter()
     biz_id_str = str(current_user.business_id)
     user_id_str = str(current_user.sub)
     msg_len = len(request_data.message)
     raw_hist_len = len(request_data.conversation_history)
+    client_history_ignored = raw_hist_len > 0
     report_type_guess = "monthly" if "month" in request_data.message.lower() else "daily"
     currency = "INR"
 
@@ -322,10 +332,23 @@ def execute_chat_query(
             headers={"Retry-After": str(retry_after)},
         )
 
-    # 2. Per-business daily cap & currency lookup (release DB session before LLM call)
-    if db is not None:
+    # 2. Check UUID validity (synthetic non-UUID unit tests fall back to stateless execution)
+    biz_uuid: Optional[uuid.UUID] = None
+    user_uuid: Optional[uuid.UUID] = None
+    try:
+        biz_uuid = uuid.UUID(biz_id_str)
+        user_uuid = uuid.UUID(user_id_str)
+    except (ValueError, TypeError):
+        pass
+
+    conv_id: Optional[uuid.UUID] = None
+    turn_index = 1
+    is_new_conv = False
+    mapped_history: List[Dict[str, str]] = []
+
+    # 3. Daily cap, currency lookup, and short transaction to lock/create conversation & save user message
+    if db is not None and biz_uuid is not None and user_uuid is not None:
         try:
-            biz_uuid = uuid.UUID(biz_id_str)
             biz = db.query(Business).filter(Business.id == biz_uuid).first()
             if biz and getattr(biz, "currency", None):
                 currency = str(biz.currency)
@@ -355,22 +378,39 @@ def execute_chat_query(
                     },
                     headers={"Retry-After": "3600"},
                 )
-        except HTTPException:
-            raise
-        except Exception:
-            # Do not fail chat if DB metadata lookup has a transient error
-            pass
+
+            try:
+                conv_id, turn_index, mapped_history, is_new_conv = begin_conversation_turn(
+                    db,
+                    business_id=biz_uuid,
+                    user_id=user_uuid,
+                    conversation_id=request_data.conversation_id,
+                    message=request_data.message,
+                    request_id=request_id,
+                )
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.error(f"Failed to persist user message request_id={request_id}: {type(exc).__name__}")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={
+                        "code": "USER_MESSAGE_PERSISTENCE_FAILED",
+                        "message": "Unable to persist chat message right now. Please retry.",
+                    },
+                )
         finally:
             try:
                 db.close()
             except Exception:
                 pass
+    else:
+        # Synthetic non-UUID unit test fallback
+        mapped_history = trim_and_map_history(request_data.conversation_history)
 
-    # 3. Trim & map history in one place
-    mapped_history = trim_and_map_history(request_data.conversation_history)
     turns_used = len(mapped_history)
 
-    # 4. Never-crash execution block
+    # 4. Never-crash execution block (DB session is closed!)
     outcome = "ok"
     response: Optional[ChatResponse] = None
     executor, semaphore = _get_concurrency_primitives()
@@ -411,9 +451,31 @@ def execute_chat_query(
             semaphore.release()
 
     assert response is not None
+
+    # 5. Second short transaction: persist assistant message & reset status='idle'
+    assistant_persist_failed = False
+    if conv_id is not None and biz_uuid is not None and user_uuid is not None:
+        try:
+            saved = finish_conversation_turn(
+                business_id=biz_uuid,
+                user_id=user_uuid,
+                conversation_id=conv_id,
+                assistant_response=response,
+                outcome=outcome,
+                request_id=request_id,
+            )
+            if not saved:
+                assistant_persist_failed = True
+        finally:
+            release_processing_lock(
+                business_id=biz_uuid,
+                user_id=user_uuid,
+                conversation_id=conv_id,
+            )
+
     dur_ms = (time.perf_counter() - t0) * 1000.0
 
-    # 5. Observability: structured log + audit_events (metadata only)
+    # 6. Observability: structured log + audit_events (metadata only)
     _log_chat_event(
         request_id=request_id,
         business_id=biz_id_str,
@@ -424,11 +486,22 @@ def execute_chat_query(
         duration_ms=dur_ms,
         outcome=outcome,
     )
+    if is_new_conv and conv_id is not None:
+        _record_chat_audit(
+            biz_id_str,
+            user_id_str,
+            metadata={"request_id": request_id, "conversation_id": str(conv_id)},
+            event_type="conversation.created",
+        )
     _record_chat_audit(
         biz_id_str,
         user_id_str,
         metadata={
             "request_id": request_id,
+            "conversation_id": str(conv_id) if conv_id else None,
+            "turn_index": turn_index,
+            "client_history_ignored": client_history_ignored,
+            "assistant_persist_failed": assistant_persist_failed,
             "message_len": msg_len,
             "history_len": raw_hist_len,
             "history_turns_used": turns_used,
@@ -437,4 +510,4 @@ def execute_chat_query(
         },
     )
 
-    return response
+    return response, conv_id

@@ -3,7 +3,7 @@ Chat Orchestration API routes: POST /api/chat and GET /api/chat/status.
 """
 
 import uuid
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.api.deps import get_current_user, get_db
@@ -23,6 +23,7 @@ router = APIRouter(prefix="/chat", tags=["Chat"])
 def chat_endpoint(
     body: ChatRequest,
     request: Request,
+    response: Response,
     current_user: TokenPayload = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatResponse:
@@ -30,14 +31,18 @@ def chat_endpoint(
     Authenticated multi-agent chat entrypoint.
     Tenant identity (business_id) is extracted exclusively from the verified JWT.
     Always returns the canonical 7-field response shape (with safe fallback on internal errors).
+    Exposes X-Conversation-Id in response headers.
     """
     request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
-    return execute_chat_query(
+    chat_resp, conv_id = execute_chat_query(
         request_data=body,
         current_user=current_user,
         request_id=request_id,
         db=db,
     )
+    if conv_id is not None:
+        response.headers["X-Conversation-Id"] = str(conv_id)
+    return chat_resp
 
 
 @router.get(

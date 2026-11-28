@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     CHAT_DAILY_LIMIT_PER_BUSINESS: int = 200
     CHAT_HISTORY_MAX_TURNS: int = 10
     CHAT_HISTORY_MAX_CHARS: int = 12000
+    CHAT_MAX_MESSAGES_PER_CONVERSATION: int = 200
+    CHAT_RETENTION_DAYS: int = 30
 
     model_config = SettingsConfigDict(
         env_file=DOTENV_PATH,
