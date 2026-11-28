@@ -13,6 +13,7 @@ from backend.models.expenses import Expense
 from backend.models.import_batch import ImportBatch
 from backend.models.import_row_error import ImportRowError
 from backend.models.audit_event import AuditEvent
+from backend.models.conversation import Conversation, ConversationMessage
 
 __all__ = [
     "Business",
@@ -26,4 +27,6 @@ __all__ = [
     "ImportBatch",
     "ImportRowError",
     "AuditEvent",
+    "Conversation",
+    "ConversationMessage",
 ]

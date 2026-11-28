@@ -98,6 +98,23 @@ ON_ERROR_MODES: Tuple[str, ...] = (
     ON_ERROR_MODE_ABORT,
 )
 
+# Conversation statuses & message roles/outcomes (Day 9)
+CONVERSATION_STATUS_IDLE = "idle"
+CONVERSATION_STATUS_PROCESSING = "processing"
+CONVERSATION_STATUSES: Tuple[str, ...] = (
+    CONVERSATION_STATUS_IDLE,
+    CONVERSATION_STATUS_PROCESSING,
+)
+
+MESSAGE_ROLES: Tuple[str, ...] = ("user", "assistant")
+MESSAGE_OUTCOMES: Tuple[str, ...] = (
+    "ok",
+    "fallback_timeout",
+    "fallback_error",
+    "fallback_invalid",
+    "fallback_busy",
+)
+
 DEFAULT_SOURCE_DATASET = "csv_upload"
 
 # Import error codes
