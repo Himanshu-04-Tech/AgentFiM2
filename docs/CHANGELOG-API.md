@@ -40,6 +40,14 @@ As of **Day 6 (Contract Freeze v1.0.0)**, all routes marked `STABLE` in `docs/ap
 
 ## Release History
 
+### [1.1.0] - 2026-11-28 (Day 8 Additive Chat Orchestration)
+
+#### Added (Non-Breaking)
+- **`POST /api/chat`**: Hardened multi-agent chat orchestration endpoint returning the 7-field `ChatResponse` (`summary`, `evidence`, `caveats`, `recommendations`, `missing_parts`, `report_type`, `currency`) with safe HTTP 200 fallbacks on internal timeout/busy/errors.
+- **`GET /api/chat/status`**: Readiness & configured rate/quota limits check (never reveals secrets).
+- **Rate Limits & Daily Cost Guard**: Per-user sliding window (`20/min`, `CHAT_RATE_LIMITED`) and per-business 24h cap (`200/day`, `CHAT_DAILY_LIMIT`) returning HTTP `429` with `Retry-After` header.
+- **Migration `0003_audit_events`**: Added `audit_events` table with composite index `(business_id, event_type, created_at)`, RLS, and `BEFORE UPDATE` immutability trigger (`chat.query` metadata-only rows).
+
 ### [1.0.0] - 2026-11-15 (Day 6 Contract Freeze)
 
 #### Added

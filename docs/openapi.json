@@ -1885,6 +1885,80 @@
         }
       }
     },
+    "/api/chat": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Send a natural-language finance question to the multi-agent assistant",
+        "description": "Authenticated multi-agent chat entrypoint.\nTenant identity (business_id) is extracted exclusively from the verified JWT.\nAlways returns the canonical 7-field response shape (with safe fallback on internal errors).",
+        "operationId": "chat_endpoint_api_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/chat/status": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Check chat graph availability, LLM key configuration, and quota limits",
+        "description": "Returns chat subsystem readiness and configured rate/quota limits without exposing any secrets.",
+        "operationId": "chat_status_endpoint_api_chat_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatStatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/": {
       "get": {
         "summary": "Root index",
@@ -2043,6 +2117,152 @@
         },
         "type": "object",
         "title": "CashSummary"
+      },
+      "ChatHistoryItem": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "ChatHistoryItem",
+        "description": "Single validated conversation turn from client-supplied history."
+      },
+      "ChatLimitsInfo": {
+        "properties": {
+          "per_minute": {
+            "type": "integer",
+            "title": "Per Minute"
+          },
+          "daily_per_business": {
+            "type": "integer",
+            "title": "Daily Per Business"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "title": "Timeout Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "per_minute",
+          "daily_per_business",
+          "timeout_seconds"
+        ],
+        "title": "ChatLimitsInfo"
+      },
+      "ChatRequest": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Message"
+          },
+          "conversation_history": {
+            "items": {
+              "$ref": "#/components/schemas/ChatHistoryItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Conversation History"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "ChatRequest",
+        "description": "Request payload for POST /api/chat.\nextra=\"forbid\" ensures client-supplied business_id or unknown keys return 422."
+      },
+      "ChatResponse": {
+        "properties": {
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "evidence": {
+            "items": {},
+            "type": "array",
+            "title": "Evidence"
+          },
+          "caveats": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Caveats"
+          },
+          "recommendations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recommendations"
+          },
+          "missing_parts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Parts"
+          },
+          "report_type": {
+            "type": "string",
+            "title": "Report Type",
+            "default": "daily"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "INR"
+          }
+        },
+        "type": "object",
+        "required": [
+          "summary"
+        ],
+        "title": "ChatResponse",
+        "description": "Canonical 7-field chat response matching graph/workflow/chat.py:\nsummary, evidence, caveats, recommendations, missing_parts, report_type, currency."
+      },
+      "ChatStatusResponse": {
+        "properties": {
+          "graph_available": {
+            "type": "boolean",
+            "title": "Graph Available"
+          },
+          "llm_configured": {
+            "type": "boolean",
+            "title": "Llm Configured"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ChatLimitsInfo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "graph_available",
+          "llm_configured",
+          "limits"
+        ],
+        "title": "ChatStatusResponse"
       },
       "ComparisonSummary": {
         "properties": {

@@ -52,6 +52,8 @@ Every response also includes the `X-Request-ID` correlation header and security 
 | `GET` | `/api/categories` | List distinct categories populated for transactions or expenses | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `JSON`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
 | `GET` | `/api/meta/data-range` | Get min date, max date, and count across transactions, invoices, and expenses | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `DataRangeResponse` | 401, 422, 500 | **STABLE** |
 | `GET` | `/api/financial-summary` | Get financial summary for the authenticated user's business (convenience alias) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `FinancialSummaryResponse`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
+| `POST` | `/api/chat` | Send a natural-language finance question to the multi-agent assistant | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | `ChatRequest` | 200: `ChatResponse`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
+| `GET` | `/api/chat/status` | Check chat graph availability, LLM key configuration, and quota limits | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `ChatStatusResponse` | 401, 422, 500 | **STABLE** |
 
 ---
 

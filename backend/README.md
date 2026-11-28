@@ -355,6 +355,36 @@ python backend/scripts/bench_endpoints.py --n 15 --warmup 3
 python -m pytest tests/test_backend_integrity_integration.py tests/test_backend_perf_regression_integration.py -m integration
 ```
 
+---
+
+## 13. Chat Orchestration & Cost Guards (Day 8)
+
+Connects `POST /api/chat` to Member 4's LangGraph pipeline (`graph.workflow.run_chat_query`) with strict tenant isolation, bounded concurrency, rate/daily limits, and safe 7-field fallbacks.
+
+### Configuration Settings (`.env`)
+- `CHAT_TIMEOUT_SECONDS=60`: Max execution time before returning a safe HTTP 200 timeout fallback.
+- `CHAT_MAX_CONCURRENCY=4` / `CHAT_QUEUE_WAIT_SECONDS=5`: Bounded thread pool and semaphore.
+- `CHAT_RATE_LIMIT_PER_MINUTE=20`: In-memory per-user sliding window (`429 CHAT_RATE_LIMITED` + `Retry-After`).
+- `CHAT_DAILY_LIMIT_PER_BUSINESS=200`: Per-business 24h cap via `audit_events` (`429 CHAT_DAILY_LIMIT`).
+- `CHAT_HISTORY_MAX_TURNS=10` / `CHAT_HISTORY_MAX_CHARS=12000`: Server-side history trimming.
+
+### Smoke Script & Live-LLM Tests (Cost Warning)
+> **COST WARNING**: Default `pytest` runs NEVER call OpenAI. Passing `--live` or `RUN_LIVE_LLM=1` executes real LLM calls and spends OpenAI credits.
+
+```bash
+# Run offline/fake smoke check (0 OpenAI credits)
+python backend/scripts/smoke_chat_e2e.py
+python backend/scripts/smoke_chat_e2e.py --cleanup --yes
+
+# Opt-in live LLM smoke check (max 5 calls)
+python backend/scripts/smoke_chat_e2e.py --live --max-calls 5
+python backend/scripts/smoke_chat_e2e.py --cleanup --yes
+
+# Run chat unit & integration suites
+python -m pytest tests/test_backend_chat_unit.py tests/test_backend_chat_integration.py
+```
+
+
 
 
 
