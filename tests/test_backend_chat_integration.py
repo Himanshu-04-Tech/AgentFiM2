@@ -81,12 +81,13 @@ def test_chat_writes_metadata_only_audit_event_and_daily_cap_isolated(monkeypatc
     db = SessionLocal()
     try:
         rows = db.query(AuditEvent).filter(AuditEvent.business_id == uuid.UUID(biz_a)).all()
-        assert len(rows) == 2
+        chat_rows = [r for r in rows if r.event_type == "chat.query"]
+        assert len(chat_rows) == 2
         for row in rows:
-            assert row.event_type == "chat.query"
             meta_str = str(row.metadata_json)
             assert secret_prompt not in meta_str
             assert secret_answer not in meta_str
+        for row in chat_rows:
             assert "outcome" in row.metadata_json
     finally:
         db.close()

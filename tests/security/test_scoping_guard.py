@@ -34,6 +34,9 @@ BUSINESS_OWNED_MODELS = {
     "Expense",
     "ImportBatch",
     "ImportRowError",
+    "AuditEvent",
+    "Conversation",
+    "ConversationMessage",
 }
 
 # Explicitly documented and justified exceptions to global scoping

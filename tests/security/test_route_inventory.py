@@ -55,6 +55,7 @@ def test_unauthenticated_route_inventory_enforcement():
             test_path = path.replace("{business_id}", "00000000-0000-0000-0000-000000000001")
             test_path = test_path.replace("{id}", "00000000-0000-0000-0000-000000000002")
             test_path = test_path.replace("{batch_id}", "00000000-0000-0000-0000-000000000003")
+            test_path = test_path.replace("{conversation_id}", "00000000-0000-0000-0000-000000000004")
             test_path = test_path.replace("{import_type}", "transactions")
 
             # Call without Authorization header
