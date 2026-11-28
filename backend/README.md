@@ -323,6 +323,39 @@ python -m pytest tests/security/test_database_rls_and_indexes.py -m integration
 - [docs/CHANGELOG-API.md](../docs/CHANGELOG-API.md): API contract version history and team governance policy.
 - [docs/day6-api-freeze-announcement.md](../docs/day6-api-freeze-announcement.md): Team sync pack and confirmation checklist.
 
+---
+
+## 12. Performance & Data Integrity Verification (Day 7)
+
+Provides deterministic synthetic fixture loading, read-only SQL invariant checking, async endpoint benchmarking, and N+1/timing regression guards.
+
+### Fixture Loader (Isolated `PERF` Businesses Only)
+```bash
+# Load medium profile (50k transactions, 5k invoices, 20k expenses)
+python backend/scripts/load_fixtures.py --profile medium --seed 42
+
+# Safely remove ONLY the two dedicated PERF test businesses
+python backend/scripts/load_fixtures.py --cleanup --yes
+```
+
+### Data Integrity Check (Read-Only)
+```bash
+# Run all 13 invariants across the whole database (exit 1 on FAIL)
+python backend/scripts/integrity_check.py
+```
+
+### Endpoint Benchmark
+```bash
+# Start uvicorn locally, then benchmark concurrency=1, 10, and pool stress=30
+python backend/scripts/bench_endpoints.py --n 15 --warmup 3
+```
+
+### Regression Tests
+```bash
+python -m pytest tests/test_backend_integrity_integration.py tests/test_backend_perf_regression_integration.py -m integration
+```
+
+
 
 
 
