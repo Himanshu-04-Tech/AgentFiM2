@@ -37,6 +37,7 @@ BUSINESS_OWNED_MODELS = {
     "AuditEvent",
     "Conversation",
     "ConversationMessage",
+    "ActionProposal",
 }
 
 # Explicitly documented and justified exceptions to global scoping
