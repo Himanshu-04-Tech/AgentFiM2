@@ -34,14 +34,18 @@ def chat_endpoint(
     Exposes X-Conversation-Id in response headers.
     """
     request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
+    proposal_ids: list[str] = []
     chat_resp, conv_id = execute_chat_query(
         request_data=body,
         current_user=current_user,
         request_id=request_id,
         db=db,
+        out_proposal_ids=proposal_ids,
     )
     if conv_id is not None:
         response.headers["X-Conversation-Id"] = str(conv_id)
+    if proposal_ids:
+        response.headers["X-Proposal-Ids"] = ",".join(proposal_ids)
     return chat_resp
 
 

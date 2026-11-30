@@ -75,6 +75,21 @@ class Settings(BaseSettings):
     CHAT_MAX_MESSAGES_PER_CONVERSATION: int = 200
     CHAT_RETENTION_DAYS: int = 30
 
+    # Action Proposals & Human-in-the-Loop Settings (Day 10)
+    ACTION_EXECUTION_MODE: str = "dry_run"  # "dry_run" | "live"
+    ACTION_PROPOSAL_TTL_DAYS: int = 7
+    ACTION_MAX_PENDING_PER_BUSINESS: int = 100
+    ACTION_MAX_DRAFTS_PER_CALL: int = 5
+    ACTION_ALLOWED_AGENTS: List[str] = [
+        "action_planner",
+        "invoice_agent",
+        "expense_agent",
+        "cashflow_agent",
+        "intelligence_agent",
+        "reporting_agent",
+        "demo_seed",
+    ]
+
     model_config = SettingsConfigDict(
         env_file=DOTENV_PATH,
         env_file_encoding="utf-8",

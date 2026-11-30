@@ -288,6 +288,7 @@ def execute_chat_query(
     current_user: TokenPayload,
     request_id: str,
     db: Optional[Session] = None,
+    out_proposal_ids: Optional[List[str]] = None,
 ) -> Tuple[ChatResponse, Optional[uuid.UUID]]:
     """
     Orchestrate one authenticated chat query safely with Option B persisted conversations.
@@ -413,6 +414,7 @@ def execute_chat_query(
     # 4. Never-crash execution block (DB session is closed!)
     outcome = "ok"
     response: Optional[ChatResponse] = None
+    raw_result: Any = None
     executor, semaphore = _get_concurrency_primitives()
 
     acquired = False
@@ -451,6 +453,62 @@ def execute_chat_query(
             semaphore.release()
 
     assert response is not None
+
+    # 4b. Proposal intake hook (never affects the 7-field response or turns good answer into error)
+    if (
+        outcome == "ok"
+        and isinstance(raw_result, dict)
+        and isinstance(raw_result.get("proposals"), list)
+        and raw_result["proposals"]
+        and biz_uuid is not None
+    ):
+        intake_db = SessionLocal()
+        try:
+            from backend.services.proposal_intake_service import persist_drafts
+
+            agent_name = str(raw_result.get("agent_name") or "action_planner")
+            intake_res = persist_drafts(
+                intake_db,
+                business_id=biz_uuid,
+                user_id=user_uuid,
+                drafts=raw_result["proposals"],
+                agent_name=agent_name,
+                conversation_id=str(conv_id) if conv_id else None,
+                request_id=request_id,
+            )
+            if out_proposal_ids is not None:
+                out_proposal_ids.extend(intake_res.get("created") or [])
+                out_proposal_ids.extend(intake_res.get("duplicates") or [])
+            rejected_list = intake_res.get("rejected") or []
+            if rejected_list:
+                codes = [
+                    err.get("code", "UNKNOWN")
+                    for item in rejected_list
+                    for err in (item.get("errors") or [])
+                ]
+                _record_chat_audit(
+                    biz_id_str,
+                    user_id_str,
+                    metadata={
+                        "request_id": request_id,
+                        "rejected_count": len(rejected_list),
+                        "error_codes": codes[:10],
+                    },
+                    event_type="proposal.rejected_invalid",
+                )
+        except Exception as exc:
+            logger.warning(f"Proposal intake failed request_id={request_id}: {type(exc).__name__}")
+            _record_chat_audit(
+                biz_id_str,
+                user_id_str,
+                metadata={
+                    "request_id": request_id,
+                    "error_type": type(exc).__name__,
+                },
+                event_type="proposal.rejected_invalid",
+            )
+        finally:
+            intake_db.close()
 
     # 5. Second short transaction: persist assistant message & reset status='idle'
     assistant_persist_failed = False
