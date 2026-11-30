@@ -40,6 +40,18 @@ As of **Day 6 (Contract Freeze v1.0.0)**, all routes marked `STABLE` in `docs/ap
 
 ## Release History
 
+### [1.3.0] - 2026-11-30 (Day 10 Additive Action Proposals & Audit Log)
+
+#### Added (Non-Breaking)
+- **Action Proposals Queue & State Machine (`/api/action-proposals*`)**:
+  - `GET /api/action-proposals` (`Page[ActionProposalListItem]` with filters & sorting)
+  - `GET /api/action-proposals/summary` (`total`, `by_status`, `pending_by_risk`)
+  - `GET /api/action-proposals/{proposal_id}` (`ActionProposalDetail` with `verification` and `timeline`)
+  - `POST /api/action-proposals/{proposal_id}/approve`, `/reject`, `/cancel`, `/execute` (atomic `SELECT ... FOR UPDATE` + audit log, `DryRunExecutor` default)
+- **Audit Log Read Endpoint**: `GET /api/audit-events` (`owner`/`admin` only, `Page[AuditEventRead]`).
+- **Chat Intake Hook**: `POST /api/chat` persists valid agent-produced `proposals` via `proposal_intake_service` and exposes `X-Proposal-Ids` header without altering the 7-field JSON body.
+- **Migration `0005_action_proposals`**: Added `action_proposals` table with RLS and additive `entity_type`, `entity_id`, `proposal_id`, `request_id` columns on `audit_events`.
+
 ### [1.2.0] - 2026-11-28 (Day 9 Additive Persisted Conversations)
 
 #### Added (Non-Breaking)

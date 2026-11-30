@@ -410,6 +410,33 @@ python backend/scripts/smoke_conversation_e2e.py --cleanup --yes
 python -m pytest tests/test_backend_conversation_unit.py tests/test_backend_conversation_integration.py
 ```
 
+---
+
+## 15. Action Proposals, Dry-Run Execution & Audit Log (Day 10)
+
+Human-in-the-Loop approval workflow (`action_proposals` table, migration `0005_action_proposals`) with strict payload/evidence verification, `SELECT ... FOR UPDATE` concurrency safety, atomic `audit_events` logging, and `DryRunExecutor` by default.
+
+### Configuration Settings (`.env`)
+- `ACTION_EXECUTION_MODE=dry_run`: Default safe mode (`dry_run` | `live`). Live mode returns `501 EXECUTOR_NOT_CONFIGURED` unless an adapter is registered.
+- `ACTION_PROPOSAL_TTL_DAYS=7`: Expiration window for pending proposals.
+- `ACTION_MAX_PENDING_PER_BUSINESS=100`: Per-business pending proposal cap.
+- `ACTION_MAX_DRAFTS_PER_CALL=5`: Max drafts accepted per chat turn.
+- `ACTION_ALLOWED_AGENTS`: Allowlisted agent names permitted to create proposals.
+
+### Demo Seed, Expiry & Tests
+```bash
+# Idempotently seed 5 demo proposals for DEMO - Sample Traders
+python backend/scripts/seed_demo_proposals.py
+
+# Dry-run stale proposal expiry (default) and apply (--yes)
+python backend/scripts/expire_stale_proposals.py --dry-run
+python backend/scripts/expire_stale_proposals.py --yes
+
+# Run Day 10 unit & integration suites
+python -m pytest tests/test_backend_proposal_unit.py tests/test_backend_proposal_integration.py
+```
+
+
 
 
 

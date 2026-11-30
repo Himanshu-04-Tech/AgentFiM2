@@ -301,4 +301,20 @@ All conversation endpoints are strictly scoped to **`(business_id, user_id)`** f
 - `PATCH /api/conversations/{conversation_id}` -> Update `title` (1..80 chars) and/or `is_archived`.
 - `DELETE /api/conversations/{conversation_id}` -> Hard-deletes the conversation and cascades to `conversation_messages`, returning `204 No Content`.
 
+---
+
+## 7. Action Proposals & Audit Log (Day 10)
+
+### 7.1 Human-in-the-Loop Action Proposals (`/api/action-proposals*`)
+- `GET /api/action-proposals`: Paginated queue (`Page[ActionProposalListItem]`, any role). Filters: `status`, `action_type`, `risk_level`, `related_entity_type`, `related_entity_id`, `created_from`, `created_to`, `requested_by_me`, `sort_by=created_at|risk_level|expires_at`.
+- `GET /api/action-proposals/summary`: Queue badge counts (`total`, `by_status`, `pending_by_risk`).
+- `GET /api/action-proposals/{proposal_id}`: Full `ActionProposalDetail` (`payload`, `evidence`, `verification`, `execution_result`, `timeline`).
+- `POST /api/action-proposals/{proposal_id}/approve` | `/reject`: `owner`/`admin` only; optional `{ "note": "..." }`.
+- `POST /api/action-proposals/{proposal_id}/cancel`: `owner`/`admin` or requesting user (`pending` only).
+- `POST /api/action-proposals/{proposal_id}/execute`: `owner`/`admin` only; runs `DryRunExecutor` by default (`ACTION_EXECUTION_MODE=dry_run`).
+
+### 7.2 Audit Event Log (`/api/audit-events`)
+- `GET /api/audit-events`: `owner`/`admin` only (`403` for `viewer`). Paginated metadata-only audit log (`event_type`, `actor_type`, `entity_type`, `entity_id`, `proposal_id`, `date_from`, `date_to`).
+
+
 
