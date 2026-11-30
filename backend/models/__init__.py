@@ -14,6 +14,7 @@ from backend.models.import_batch import ImportBatch
 from backend.models.import_row_error import ImportRowError
 from backend.models.audit_event import AuditEvent
 from backend.models.conversation import Conversation, ConversationMessage
+from backend.models.action_proposal import ActionProposal
 
 __all__ = [
     "Business",
@@ -29,4 +30,5 @@ __all__ = [
     "AuditEvent",
     "Conversation",
     "ConversationMessage",
+    "ActionProposal",
 ]
