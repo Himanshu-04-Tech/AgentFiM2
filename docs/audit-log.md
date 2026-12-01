@@ -21,6 +21,13 @@
 | `proposal.execution_blocked` | `system` | SHA-256 mismatch (`PAYLOAD_TAMPERED`) |
 | `proposal.executed` | `user` | Executor succeeded (`dry_run` or `live`) |
 | `proposal.failed` | `system` | Entity no longer actionable or executor exception |
+| `integration.sync.completed` | `user` | Mock bank sync completed (counts & window metadata only) |
+| `integration.sync.failed` | `user` | Mock bank sync failed (`error_code` only) |
+| `email.queued` | `system` | Outbox row claimed (`status='sending'`) |
+| `email.sent` | `system` | Outbox finalized (`email_recorded_not_sent` or `email_sent_smtp`) |
+| `email.failed` | `system` | Provider returned definite rejection (`SMTP_REJECTED`/`SMTP_UNAVAILABLE`) |
+| `email.unknown` | `system` | Timeout during send or stale reconciliation (`DELIVERY_UNKNOWN`) |
+| `email.suppressed` | `system` | Recipient blocked by `EMAIL_ALLOWED_RECIPIENTS` |
 
 ---
 

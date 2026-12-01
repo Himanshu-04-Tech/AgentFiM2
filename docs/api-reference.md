@@ -316,5 +316,18 @@ All conversation endpoints are strictly scoped to **`(business_id, user_id)`** f
 ### 7.2 Audit Event Log (`/api/audit-events`)
 - `GET /api/audit-events`: `owner`/`admin` only (`403` for `viewer`). Paginated metadata-only audit log (`event_type`, `actor_type`, `entity_type`, `entity_id`, `proposal_id`, `date_from`, `date_to`).
 
+---
+
+## 8. Integrations & Email Outbox (Day 11)
+
+### 8.1 Mock Bank Integration (`/api/integrations*`)
+- `POST /api/integrations/mock-bank/sync` *(hidden alias `POST /integrations/mock-bank/sync`)*: `owner`/`admin` only. Syncs deterministic mock bank feed into PostgreSQL & `data/processed/<business_id>/` via `ImportService`.
+- `GET /api/integrations/status`: Returns connection status, `last_synced_at`, `last_batch_id`, `account_count`, and `last_error_code`.
+
+### 8.2 Email Outbox (`/api/email-outbox*`)
+- `GET /api/email-outbox`: `owner`/`admin` only (`403` for `viewer`). Paginated outbox list with masked `to_email` (`j***@example.com`).
+- `GET /api/email-outbox/{outbox_id}`: Full message detail for `owner`/`admin` (foreign IDs -> `404`).
+
+
 
 

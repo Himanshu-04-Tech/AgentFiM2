@@ -40,6 +40,18 @@ As of **Day 6 (Contract Freeze v1.0.0)**, all routes marked `STABLE` in `docs/ap
 
 ## Release History
 
+### [1.4.0] - 2026-12-01 (Day 11 Additive Mock Bank Sync & Email Outbox)
+
+#### Added (Non-Breaking)
+- **Mock Bank Integration (`/api/integrations*`)**:
+  - `POST /api/integrations/mock-bank/sync` (and hidden alias `POST /integrations/mock-bank/sync`): `owner`/`admin` deterministic bank feed synced through `ImportService` into Postgres + `data/processed/<business_id>/`.
+  - `GET /api/integrations/status`: Connection status and account counts.
+- **Email Outbox & Approval-Gated Adapter (`/api/email-outbox*`)**:
+  - `GET /api/email-outbox` (`Page[EmailOutboxListItem]`, masked recipients) and `GET /api/email-outbox/{outbox_id}` (`owner`/`admin` only).
+  - Registered `EmailReminderExecutor` for `invoice_reminder_email` with two-key switch (`ACTION_EXECUTION_MODE=live` + `EMAIL_LIVE_ENABLED=true` + `EMAIL_PROVIDER=smtp`) and outbox-claim pattern.
+  - Added optional `outbox_id`, `status`, `provider_message_id`, `sent_at` fields to `ExecutionResultRead`.
+- **Migration `0006_integrations_and_outbox`**: Added `integration_connections` and `email_outbox` tables with RLS enabled.
+
 ### [1.3.0] - 2026-11-30 (Day 10 Additive Action Proposals & Audit Log)
 
 #### Added (Non-Breaking)
