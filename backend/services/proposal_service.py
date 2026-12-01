@@ -20,6 +20,12 @@ from sqlalchemy.orm import Session
 from backend.models.action_proposal import ActionProposal
 from backend.models.audit_event import AuditEvent
 from backend.models.constants import (
+    OUTBOX_STATUS_FAILED,
+    OUTBOX_STATUS_SENDING,
+    OUTBOX_STATUS_SENT,
+    OUTBOX_STATUS_SUPPRESSED,
+    OUTBOX_STATUS_UNKNOWN,
+    PROPOSAL_ACTION_INVOICE_REMINDER,
     PROPOSAL_ALLOWED_TRANSITIONS,
     PROPOSAL_RISK_LEVELS,
     PROPOSAL_STATUS_APPROVED,
@@ -271,6 +277,355 @@ def execute_proposal(
             )
             db.commit()
             raise _conflict("PAYLOAD_TAMPERED", "Proposal payload failed SHA-256 integrity verification.")
+
+        # 1b. Outbox-claim pattern for invoice_reminder_email (external send outside row lock!)
+        if proposal.action_type == PROPOSAL_ACTION_INVOICE_REMINDER:
+            from backend.core.config import settings
+            from backend.integrations.email.executor import EmailReminderExecutor
+            from backend.integrations.email.provider import PreparedEmail, sanitize_email_body
+            from backend.models.businesses import Business
+            from backend.models.email_outbox import EmailOutbox
+            from backend.models.invoices import Invoice
+            from backend.services.email_policy import (
+                check_email_limits,
+                effective_email_provider_name,
+                is_live_email_enabled,
+                is_recipient_allowed,
+            )
+
+            existing_outbox = db.scalars(
+                scoped(EmailOutbox, business_id).where(EmailOutbox.proposal_id == proposal.id)
+            ).first()
+            if existing_outbox is not None:
+                if existing_outbox.status == OUTBOX_STATUS_SENDING:
+                    raise _conflict("EXECUTION_IN_PROGRESS", "Email execution is already in progress for this proposal.")
+                raise _conflict("INVALID_TRANSITION", f"Outbox already finalized with status '{existing_outbox.status}'.")
+
+            entity_issues = verify_proposal_entity(
+                db,
+                business_id=business_id,
+                action_type=proposal.action_type,
+                payload=proposal.payload,
+                related_entity_type=proposal.related_entity_type,
+                related_entity_id=proposal.related_entity_id,
+            )
+            if entity_issues:
+                err_code = (
+                    "RECIPIENT_MISMATCH"
+                    if any(i.code == "PAYLOAD_RECIPIENT_MISMATCH" for i in entity_issues)
+                    else "ENTITY_NO_LONGER_ACTIONABLE"
+                )
+                proposal.status = PROPOSAL_STATUS_FAILED
+                proposal.error_message = err_code
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="proposal.failed",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type=proposal.related_entity_type,
+                    entity_id=str(proposal.related_entity_id) if proposal.related_entity_id else None,
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata=build_proposal_audit_metadata(
+                        action_type=proposal.action_type,
+                        risk_level=proposal.risk_level,
+                        from_status=PROPOSAL_STATUS_APPROVED,
+                        to_status=PROPOSAL_STATUS_FAILED,
+                        error_code=err_code,
+                    ),
+                    commit=False,
+                )
+                db.commit()
+                db.refresh(proposal)
+                return proposal
+
+            inv_id = uuid.UUID(str(proposal.payload["invoice_id"]))
+            inv_row = db.scalars(scoped(Invoice, business_id).where(Invoice.id == inv_id)).first()
+            cust_id = inv_row.customer_id if inv_row else None
+            to_email = str(proposal.payload.get("to_email") or "").strip()
+            subj = str(proposal.payload.get("subject") or "").strip()[:200]
+            biz = db.query(Business).filter(Business.id == business_id).first()
+            biz_name = str(getattr(biz, "name", "AgentFi") or "AgentFi")
+            safe_body = sanitize_email_body(
+                str(proposal.payload.get("body") or ""),
+                business_name=biz_name,
+                allowed_link_domains=settings.EMAIL_ALLOWED_LINK_DOMAINS,
+            )
+            provider_name = effective_email_provider_name()
+
+            # Allowlist check
+            if not is_recipient_allowed(to_email):
+                outbox = EmailOutbox(
+                    business_id=business_id,
+                    proposal_id=proposal.id,
+                    invoice_id=inv_id,
+                    customer_id=cust_id,
+                    provider=provider_name,
+                    to_email=to_email,
+                    subject=subj,
+                    body=safe_body,
+                    status=OUTBOX_STATUS_SUPPRESSED,
+                    error_code="RECIPIENT_NOT_ALLOWED",
+                    error_message="Recipient blocked by EMAIL_ALLOWED_RECIPIENTS policy",
+                    attempts=0,
+                )
+                db.add(outbox)
+                db.flush()
+                proposal.status = PROPOSAL_STATUS_FAILED
+                proposal.error_message = "RECIPIENT_NOT_ALLOWED"
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="email.suppressed",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type="email_outbox",
+                    entity_id=str(outbox.id),
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata={"provider": provider_name, "status": OUTBOX_STATUS_SUPPRESSED, "error_code": "RECIPIENT_NOT_ALLOWED"},
+                    commit=False,
+                )
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="proposal.failed",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type=proposal.related_entity_type,
+                    entity_id=str(proposal.related_entity_id) if proposal.related_entity_id else None,
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata=build_proposal_audit_metadata(
+                        action_type=proposal.action_type,
+                        risk_level=proposal.risk_level,
+                        from_status=PROPOSAL_STATUS_APPROVED,
+                        to_status=PROPOSAL_STATUS_FAILED,
+                        error_code="RECIPIENT_NOT_ALLOWED",
+                    ),
+                    commit=False,
+                )
+                db.commit()
+                db.refresh(proposal)
+                return proposal
+
+            # Rate & cooldown limit check
+            limit_err = check_email_limits(db, business_id=business_id, invoice_id=inv_id, customer_id=cust_id, now=now)
+            if limit_err is not None:
+                proposal.status = PROPOSAL_STATUS_FAILED
+                proposal.error_message = limit_err
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="proposal.failed",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type=proposal.related_entity_type,
+                    entity_id=str(proposal.related_entity_id) if proposal.related_entity_id else None,
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata=build_proposal_audit_metadata(
+                        action_type=proposal.action_type,
+                        risk_level=proposal.risk_level,
+                        from_status=PROPOSAL_STATUS_APPROVED,
+                        to_status=PROPOSAL_STATUS_FAILED,
+                        error_code=limit_err,
+                    ),
+                    commit=False,
+                )
+                db.commit()
+                db.refresh(proposal)
+                return proposal
+
+            # TX1: Claim outbox row ('sending') and commit to release proposal lock!
+            outbox = EmailOutbox(
+                business_id=business_id,
+                proposal_id=proposal.id,
+                invoice_id=inv_id,
+                customer_id=cust_id,
+                provider=provider_name,
+                to_email=to_email,
+                subject=subj,
+                body=safe_body,
+                status=OUTBOX_STATUS_SENDING,
+                attempts=1,
+            )
+            db.add(outbox)
+            db.flush()
+            outbox_id = outbox.id
+            record_event(
+                db,
+                business_id=business_id,
+                event_type="email.queued",
+                actor_type="system",
+                actor_id=user_id,
+                entity_type="email_outbox",
+                entity_id=str(outbox_id),
+                proposal_id=proposal.id,
+                request_id=request_id,
+                metadata={"provider": provider_name, "status": OUTBOX_STATUS_SENDING},
+                commit=False,
+            )
+            db.commit()
+
+            # Outside any transaction: invoke provider via EmailReminderExecutor
+            prepared = PreparedEmail(
+                to_email=to_email,
+                subject=subj,
+                body=safe_body,
+                from_email=settings.EMAIL_FROM,
+                reply_to=settings.EMAIL_REPLY_TO,
+                cc=proposal.payload.get("cc"),
+                business_name=biz_name,
+            )
+            try:
+                send_res = EmailReminderExecutor().send_prepared(prepared)
+            except Exception as exc:
+                from backend.integrations.email.provider import SendResult
+                send_res = SendResult(
+                    status=OUTBOX_STATUS_FAILED,
+                    error_code=f"PROVIDER_{type(exc).__name__}",
+                    error_message="Email provider raised an unexpected error",
+                    mode_label="email_sent_smtp" if is_live_email_enabled() else "recorded_not_sent",
+                )
+
+            # TX2: Lock proposal & outbox again and finalize atomically
+            fin_now = clock()
+            proposal = _lock_proposal(db, business_id=business_id, proposal_id=proposal_id)
+            outbox_row = db.scalars(
+                scoped(EmailOutbox, business_id).where(EmailOutbox.id == outbox_id).with_for_update()
+            ).first()
+            assert outbox_row is not None
+
+            if send_res.status == OUTBOX_STATUS_SENT:
+                outbox_row.status = OUTBOX_STATUS_SENT
+                outbox_row.sent_at = fin_now
+                outbox_row.provider_message_id = send_res.provider_message_id
+                mode_val = "email_sent_smtp" if is_live_email_enabled() else "email_recorded_not_sent"
+                proposal.status = PROPOSAL_STATUS_EXECUTED
+                proposal.executed_at = fin_now
+                proposal.execution_result = {
+                    "mode": mode_val,
+                    "outbox_id": str(outbox_id),
+                    "status": OUTBOX_STATUS_SENT,
+                    "provider_message_id": send_res.provider_message_id,
+                    "sent_at": fin_now.isoformat(),
+                    "executed": (mode_val == "email_sent_smtp"),
+                }
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="email.sent",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type="email_outbox",
+                    entity_id=str(outbox_id),
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata={"provider": provider_name, "status": OUTBOX_STATUS_SENT, "mode": mode_val},
+                    commit=False,
+                )
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="proposal.executed",
+                    actor_type="user",
+                    actor_id=user_id,
+                    entity_type=proposal.related_entity_type,
+                    entity_id=str(proposal.related_entity_id) if proposal.related_entity_id else None,
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata=build_proposal_audit_metadata(
+                        action_type=proposal.action_type,
+                        risk_level=proposal.risk_level,
+                        from_status=PROPOSAL_STATUS_APPROVED,
+                        to_status=PROPOSAL_STATUS_EXECUTED,
+                        executor_mode=mode_val,
+                    ),
+                    commit=False,
+                )
+            elif send_res.status == OUTBOX_STATUS_UNKNOWN:
+                outbox_row.status = OUTBOX_STATUS_UNKNOWN
+                outbox_row.error_code = send_res.error_code or "DELIVERY_UNKNOWN"
+                outbox_row.error_message = (send_res.error_message or "Delivery status unknown")[:300]
+                proposal.status = PROPOSAL_STATUS_FAILED
+                proposal.error_message = "DELIVERY_UNKNOWN"
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="email.unknown",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type="email_outbox",
+                    entity_id=str(outbox_id),
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata={"provider": provider_name, "status": OUTBOX_STATUS_UNKNOWN, "error_code": "DELIVERY_UNKNOWN"},
+                    commit=False,
+                )
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="proposal.failed",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type=proposal.related_entity_type,
+                    entity_id=str(proposal.related_entity_id) if proposal.related_entity_id else None,
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata=build_proposal_audit_metadata(
+                        action_type=proposal.action_type,
+                        risk_level=proposal.risk_level,
+                        from_status=PROPOSAL_STATUS_APPROVED,
+                        to_status=PROPOSAL_STATUS_FAILED,
+                        error_code="DELIVERY_UNKNOWN",
+                    ),
+                    commit=False,
+                )
+            else:
+                err_c = send_res.error_code or "SMTP_REJECTED"
+                outbox_row.status = OUTBOX_STATUS_FAILED
+                outbox_row.error_code = err_c[:80]
+                outbox_row.error_message = (send_res.error_message or "Email send failed")[:300]
+                proposal.status = PROPOSAL_STATUS_FAILED
+                proposal.error_message = err_c[:80]
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="email.failed",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type="email_outbox",
+                    entity_id=str(outbox_id),
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata={"provider": provider_name, "status": OUTBOX_STATUS_FAILED, "error_code": err_c},
+                    commit=False,
+                )
+                record_event(
+                    db,
+                    business_id=business_id,
+                    event_type="proposal.failed",
+                    actor_type="system",
+                    actor_id=user_id,
+                    entity_type=proposal.related_entity_type,
+                    entity_id=str(proposal.related_entity_id) if proposal.related_entity_id else None,
+                    proposal_id=proposal.id,
+                    request_id=request_id,
+                    metadata=build_proposal_audit_metadata(
+                        action_type=proposal.action_type,
+                        risk_level=proposal.risk_level,
+                        from_status=PROPOSAL_STATUS_APPROVED,
+                        to_status=PROPOSAL_STATUS_FAILED,
+                        error_code=err_c,
+                    ),
+                    commit=False,
+                )
+
+            db.commit()
+            db.refresh(proposal)
+            return proposal
 
         # 2. Re-verify entity actionability at execution time
         entity_issues = verify_proposal_entity(

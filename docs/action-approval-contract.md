@@ -96,8 +96,8 @@ stateDiagram-v2
 - `GET /api/action-proposals/summary` — `{ total, by_status, pending_by_risk }`.
 - `GET /api/action-proposals/{proposal_id}` — full `ActionProposalDetail` including `verification` and `timeline` (up to 50 audit events).
 - `POST /api/action-proposals/{proposal_id}/approve` / `/reject` / `/cancel` — body `{ "note": "optional <=500 chars" }` (`extra="forbid"`).
-- `POST /api/action-proposals/{proposal_id}/execute` — empty body; runs `DryRunExecutor` (`mode="dry_run"`, `executed=false`) unless `ACTION_EXECUTION_MODE=live`.
-- Error codes: `401 UNAUTHORIZED`, `403 FORBIDDEN`, `404 PROPOSAL_NOT_FOUND`, `409 INVALID_TRANSITION`, `409 PROPOSAL_EXPIRED`, `409 PAYLOAD_TAMPERED`, `422 VALIDATION_ERROR`, `501 EXECUTOR_NOT_CONFIGURED`.
+- `POST /api/action-proposals/{proposal_id}/execute` — empty body; runs `DryRunExecutor` (`mode="dry_run"`, `executed=false`) for non-email actions, or `EmailReminderExecutor` (`mode="email_recorded_not_sent"` by default; `"email_sent_smtp"` only when two-key switch is enabled) for `invoice_reminder_email`.
+- Error codes: `401 UNAUTHORIZED`, `403 FORBIDDEN`, `404 PROPOSAL_NOT_FOUND`, `409 INVALID_TRANSITION`, `409 PROPOSAL_EXPIRED`, `409 PAYLOAD_TAMPERED`, `409 EXECUTION_IN_PROGRESS`, `422 VALIDATION_ERROR`, `501 EXECUTOR_NOT_CONFIGURED`. Email failure codes stored on `proposal.error_message` / `email_outbox.error_code`: `EMAIL_LIMIT_REACHED`, `EMAIL_COOLDOWN`, `RECIPIENT_NOT_ALLOWED`, `RECIPIENT_MISMATCH`, `ENTITY_NO_LONGER_ACTIONABLE`, `DELIVERY_UNKNOWN`, `SMTP_REJECTED`, `SMTP_UNAVAILABLE`.
 
 ---
 

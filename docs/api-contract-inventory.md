@@ -66,6 +66,11 @@ Every response also includes the `X-Request-ID` correlation header and security 
 | `POST` | `/api/action-proposals/{proposal_id}/cancel` | Cancel a pending action proposal (owner/admin or requesting user) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | application/json | 200: `ActionProposalRead`, 422: `HTTPValidationError` | 401, 404, 422, 500 | **STABLE** |
 | `POST` | `/api/action-proposals/{proposal_id}/execute` | Execute an approved action proposal (owner/admin only; dry-run by default) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `ActionProposalRead`, 422: `HTTPValidationError` | 401, 404, 422, 500 | **STABLE** |
 | `GET` | `/api/audit-events` | List metadata-only audit events for the authenticated business (owner/admin only) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `Page_AuditEventRead_`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
+| `POST` | `/api/integrations/mock-bank/sync` | Synchronize deterministic mock bank feed into canonical transactions (owner/admin only) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | `SyncRequest` | 200: `SyncResult`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
+| `GET` | `/api/integrations/status` | List integration connection statuses for the authenticated business | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `JSON` | 401, 422, 500 | **STABLE** |
+| `GET` | `/api/email-outbox` | List email outbox records with masked recipients (owner/admin only) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `Page_EmailOutboxListItem_`, 422: `HTTPValidationError` | 401, 422, 500 | **STABLE** |
+| `GET` | `/api/email-outbox/{outbox_id}` | Get full email outbox message details (owner/admin only) | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `EmailOutboxRead`, 422: `HTTPValidationError` | 401, 404, 422, 500 | **STABLE** |
+| `POST` | `/integrations/mock-bank/sync` | None | Bearer JWT | owner, admin, viewer | JWT business_id claim (scoped() SQL filter) | N/A | 200: `JSON` | 401, 422, 500 | **STABLE** |
 
 ---
 

@@ -436,6 +436,34 @@ python backend/scripts/expire_stale_proposals.py --yes
 python -m pytest tests/test_backend_proposal_unit.py tests/test_backend_proposal_integration.py
 ```
 
+---
+
+## 16. Mock Bank Integration & Email Outbox Adapter (Day 11)
+
+Deterministic mock bank feed synchronization (`POST /api/integrations/mock-bank/sync`) through `ImportService` + `data/processed/<business_id>/`, and approval-gated `EmailReminderExecutor` with at-most-once `email_outbox` persistence.
+
+### Configuration Settings (`.env`)
+- `MOCK_BANK_ENABLED=true`, `MOCK_BANK_MAX_WINDOW_DAYS=90`, `MOCK_BANK_MAX_ROWS_PER_SYNC=5000`
+- `EMAIL_PROVIDER=outbox` (`outbox` | `smtp`), `EMAIL_LIVE_ENABLED=false` (two-key switch requires `ACTION_EXECUTION_MODE=live` + `EMAIL_LIVE_ENABLED=true` + `EMAIL_PROVIDER=smtp`)
+- `EMAIL_ALLOWED_RECIPIENTS` (comma-separated addresses or `@domains`), `EMAIL_MAX_PER_BUSINESS_PER_DAY=20`, `EMAIL_INVOICE_COOLDOWN_DAYS=3`, `EMAIL_MAX_PER_CUSTOMER_PER_DAY=3`
+
+### Scripts & HITL E2E Verification
+> **COST WARNING**: `smoke_hitl_e2e.py` runs in safe offline fake mode by default (`0` OpenAI credits). Passing `--live` calls the real LangGraph workflow and spends OpenAI credits.
+
+```bash
+# Reconcile stale 'sending' outbox rows (>10m) and purge old outbox rows
+python backend/scripts/reconcile_email_outbox.py --dry-run
+python backend/scripts/purge_email_outbox.py --dry-run
+
+# Offline HITL E2E smoke test + cleanup
+python backend/scripts/smoke_hitl_e2e.py
+python backend/scripts/smoke_hitl_e2e.py --cleanup --yes
+
+# Run Day 11 unit & integration suites
+python -m pytest tests/test_backend_day11_unit.py tests/test_backend_day11_integration.py
+```
+
+
 
 
 

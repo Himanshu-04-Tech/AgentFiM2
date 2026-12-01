@@ -38,6 +38,8 @@ BUSINESS_OWNED_MODELS = {
     "Conversation",
     "ConversationMessage",
     "ActionProposal",
+    "IntegrationConnection",
+    "EmailOutbox",
 }
 
 # Explicitly documented and justified exceptions to global scoping
