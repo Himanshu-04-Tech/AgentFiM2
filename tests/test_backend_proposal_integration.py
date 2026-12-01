@@ -178,6 +178,26 @@ def test_concurrency_10_approvals_and_parallel_execute_and_transitions():
     assert client.post(f"/api/action-proposals/{pid}/reject", headers=a["users"]["owner"]["headers"]).status_code == 409
 
     # Simultaneous execute in live mode with counting fake executor -> runs at most once
+    db = SessionLocal()
+    try:
+        res_other = persist_drafts(
+            db,
+            business_id=a["biz_id"],
+            user_id=a["users"]["owner"]["id"],
+            drafts=[{
+                "action_type": "other",
+                "title": "Other exec test",
+                "rationale": "Test registry concurrency",
+                "idempotency_key": f"other-conc:{uuid.uuid4().hex[:6]}",
+                "payload": {"k": "v"},
+            }],
+            agent_name="action_planner",
+        )
+        pid_other = uuid.UUID(res_other["created"][0])
+    finally:
+        db.close()
+    assert client.post(f"/api/action-proposals/{pid_other}/approve", headers=a["users"]["owner"]["headers"]).status_code == 200
+
     exec_calls = []
 
     class _CountingExecutor:
@@ -187,11 +207,11 @@ def test_concurrency_10_approvals_and_parallel_execute_and_transitions():
 
     orig_mode = settings.ACTION_EXECUTION_MODE
     settings.ACTION_EXECUTION_MODE = "live"
-    register_executor("invoice_reminder_email", _CountingExecutor())
+    register_executor("other", _CountingExecutor())
     try:
         def _exec():
             c = TestClient(app)
-            return c.post(f"/api/action-proposals/{pid}/execute", headers=a["users"]["admin"]["headers"])
+            return c.post(f"/api/action-proposals/{pid_other}/execute", headers=a["users"]["admin"]["headers"])
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             ex_results = list(pool.map(lambda _: _exec(), range(4)))
@@ -199,11 +219,11 @@ def test_concurrency_10_approvals_and_parallel_execute_and_transitions():
         assert len(exec_calls) == 1
 
         # Second execute returns stored result without re-running executor
-        r_again = client.post(f"/api/action-proposals/{pid}/execute", headers=a["users"]["owner"]["headers"])
+        r_again = client.post(f"/api/action-proposals/{pid_other}/execute", headers=a["users"]["owner"]["headers"])
         assert r_again.status_code == 200
         assert len(exec_calls) == 1
     finally:
-        unregister_executor("invoice_reminder_email")
+        unregister_executor("other")
         settings.ACTION_EXECUTION_MODE = orig_mode
 
 
@@ -260,12 +280,32 @@ def test_expiry_tamper_actionability_atomicity_and_live_501(monkeypatch):
     finally:
         db.close()
 
-    # 4. Live mode without executor -> 501 EXECUTOR_NOT_CONFIGURED
+    # 4. Live mode without executor -> 501 EXECUTOR_NOT_CONFIGURED (using 'other' type)
     assert client.post(f"/api/action-proposals/{pid_paid}/approve", headers=a["users"]["owner"]["headers"]).status_code == 200
+    db = SessionLocal()
+    try:
+        res_501 = persist_drafts(
+            db,
+            business_id=a["biz_id"],
+            user_id=a["users"]["owner"]["id"],
+            drafts=[{
+                "action_type": "other",
+                "title": "Unconfigured live executor",
+                "rationale": "Test 501",
+                "idempotency_key": f"other-501:{uuid.uuid4().hex[:6]}",
+                "payload": {"k": "v"},
+            }],
+            agent_name="action_planner",
+        )
+        pid_501 = uuid.UUID(res_501["created"][0])
+    finally:
+        db.close()
+    assert client.post(f"/api/action-proposals/{pid_501}/approve", headers=a["users"]["owner"]["headers"]).status_code == 200
+
     orig_mode = settings.ACTION_EXECUTION_MODE
     settings.ACTION_EXECUTION_MODE = "live"
     try:
-        r_501 = client.post(f"/api/action-proposals/{pid_paid}/execute", headers=a["users"]["owner"]["headers"])
+        r_501 = client.post(f"/api/action-proposals/{pid_501}/execute", headers=a["users"]["owner"]["headers"])
         assert r_501.status_code == 501
         assert r_501.json()["error"]["code"] == "EXECUTOR_NOT_CONFIGURED"
     finally:
