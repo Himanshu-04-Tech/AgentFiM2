@@ -10,10 +10,12 @@ from backend.api import (
     auth,
     chat,
     conversations,
+    email_outbox,
     expenses,
     financial_summary,
     health,
     imports,
+    integrations,
     invoices,
     lookups,
     transactions,
@@ -48,3 +50,7 @@ api_router.include_router(conversations.router)
 # Register Day 10 Action Proposals & Audit Log APIs under /api
 api_router.include_router(action_proposals.router)
 api_router.include_router(audit_events.router)
+
+# Register Day 11 Integrations & Email Outbox APIs under /api
+api_router.include_router(integrations.router)
+api_router.include_router(email_outbox.router)

@@ -6,7 +6,7 @@ or root .env file.
 """
 
 from pathlib import Path
-from typing import List, Union
+from typing import Any, List, Optional, Union
 from dotenv import load_dotenv
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -90,6 +90,36 @@ class Settings(BaseSettings):
         "demo_seed",
     ]
 
+    # Integrations: Mock Bank & Email Adapter Settings (Day 11)
+    MOCK_BANK_ENABLED: bool = True
+    MOCK_BANK_MAX_WINDOW_DAYS: int = 90
+    MOCK_BANK_MAX_ROWS_PER_SYNC: int = 5000
+
+    EMAIL_PROVIDER: str = "outbox"  # "outbox" | "smtp"
+    EMAIL_LIVE_ENABLED: bool = False
+    EMAIL_FROM: str = "no-reply@agentfi.local"
+    EMAIL_REPLY_TO: Optional[str] = None
+    EMAIL_SMTP_HOST: str = "smtp.example.com"
+    EMAIL_SMTP_PORT: int = 587
+    EMAIL_SMTP_USERNAME: str = ""
+    EMAIL_SMTP_PASSWORD: str = ""
+    EMAIL_SMTP_TIMEOUT_SECONDS: int = 10
+    EMAIL_ALLOWED_RECIPIENTS: List[str] = []
+    EMAIL_ALLOWED_LINK_DOMAINS: List[str] = []
+    EMAIL_MAX_PER_BUSINESS_PER_DAY: int = 20
+    EMAIL_INVOICE_COOLDOWN_DAYS: int = 3
+    EMAIL_MAX_PER_CUSTOMER_PER_DAY: int = 3
+    EMAIL_OUTBOX_RETENTION_DAYS: int = 90
+
+    @field_validator("EMAIL_ALLOWED_RECIPIENTS", "EMAIL_ALLOWED_LINK_DOMAINS", mode="before")
+    @classmethod
+    def parse_csv_list(cls, v: Any) -> List[str]:
+        if v is None or v == "":
+            return []
+        if isinstance(v, str):
+            return [item.strip() for item in v.split(",") if item.strip()]
+        return list(v)
+
     model_config = SettingsConfigDict(
         env_file=DOTENV_PATH,
         env_file_encoding="utf-8",
@@ -120,6 +150,24 @@ class Settings(BaseSettings):
             if "placeholder" in self.DATABASE_URL.lower():
                 raise ValueError(
                     "FATAL CONFIGURATION ERROR: Cannot start in production with placeholder DATABASE_URL!"
+                )
+        if (
+            self.ACTION_EXECUTION_MODE.strip().lower() == "live"
+            and self.EMAIL_LIVE_ENABLED
+            and self.EMAIL_PROVIDER.strip().lower() == "smtp"
+        ):
+            missing = []
+            if not self.EMAIL_SMTP_HOST or "example.com" in self.EMAIL_SMTP_HOST:
+                missing.append("EMAIL_SMTP_HOST")
+            if not self.EMAIL_SMTP_USERNAME or "placeholder" in self.EMAIL_SMTP_USERNAME:
+                missing.append("EMAIL_SMTP_USERNAME")
+            if not self.EMAIL_SMTP_PASSWORD or "placeholder" in self.EMAIL_SMTP_PASSWORD:
+                missing.append("EMAIL_SMTP_PASSWORD")
+            if not self.EMAIL_FROM:
+                missing.append("EMAIL_FROM")
+            if missing:
+                raise ValueError(
+                    f"FATAL CONFIGURATION ERROR: Live SMTP mode enabled but missing valid settings: {', '.join(missing)}"
                 )
         return self
 

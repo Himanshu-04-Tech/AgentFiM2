@@ -162,6 +162,10 @@ def create_app() -> FastAPI:
     # 4. Register API routers under /api
     app.include_router(api_router, prefix=settings.API_PREFIX)
 
+    # Hidden non-/api alias for mock-bank sync
+    from backend.api.integrations import hidden_router as integrations_hidden_router
+    app.include_router(integrations_hidden_router)
+
     @app.get("/", summary="Root index")
     def root():
         return {
