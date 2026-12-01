@@ -22,9 +22,13 @@ class VerificationRead(BaseModel):
 
 
 class ExecutionResultRead(BaseModel):
-    mode: Literal["dry_run", "live"]
+    mode: Literal["dry_run", "live", "email_recorded_not_sent", "email_sent_smtp"]
     would_do: Optional[str] = None
-    executed: bool
+    executed: bool = False
+    outbox_id: Optional[str] = None
+    status: Optional[str] = None
+    provider_message_id: Optional[str] = None
+    sent_at: Optional[str] = None
     details: Dict[str, Any] = Field(default_factory=dict)
 
 
