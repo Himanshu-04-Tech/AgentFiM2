@@ -15,6 +15,8 @@ from backend.models.import_row_error import ImportRowError
 from backend.models.audit_event import AuditEvent
 from backend.models.conversation import Conversation, ConversationMessage
 from backend.models.action_proposal import ActionProposal
+from backend.models.integration_connection import IntegrationConnection
+from backend.models.email_outbox import EmailOutbox
 
 __all__ = [
     "Business",
@@ -31,4 +33,6 @@ __all__ = [
     "Conversation",
     "ConversationMessage",
     "ActionProposal",
+    "IntegrationConnection",
+    "EmailOutbox",
 ]
