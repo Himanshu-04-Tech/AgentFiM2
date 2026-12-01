@@ -40,6 +40,38 @@ As of **Day 6 (Contract Freeze v1.0.0)**, all routes marked `STABLE` in `docs/ap
 
 ## Release History
 
+### [1.3.0] - 2026-11-30 (Day 10 Additive Action Proposals & Audit Log)
+
+#### Added (Non-Breaking)
+- **Action Proposals Queue & State Machine (`/api/action-proposals*`)**:
+  - `GET /api/action-proposals` (`Page[ActionProposalListItem]` with filters & sorting)
+  - `GET /api/action-proposals/summary` (`total`, `by_status`, `pending_by_risk`)
+  - `GET /api/action-proposals/{proposal_id}` (`ActionProposalDetail` with `verification` and `timeline`)
+  - `POST /api/action-proposals/{proposal_id}/approve`, `/reject`, `/cancel`, `/execute` (atomic `SELECT ... FOR UPDATE` + audit log, `DryRunExecutor` default)
+- **Audit Log Read Endpoint**: `GET /api/audit-events` (`owner`/`admin` only, `Page[AuditEventRead]`).
+- **Chat Intake Hook**: `POST /api/chat` persists valid agent-produced `proposals` via `proposal_intake_service` and exposes `X-Proposal-Ids` header without altering the 7-field JSON body.
+- **Migration `0005_action_proposals`**: Added `action_proposals` table with RLS and additive `entity_type`, `entity_id`, `proposal_id`, `request_id` columns on `audit_events`.
+
+### [1.2.0] - 2026-11-28 (Day 9 Additive Persisted Conversations)
+
+#### Added (Non-Breaking)
+- **`POST /api/chat` `conversation_id` & `X-Conversation-Id`**: Added optional `conversation_id: UUID | null` to `ChatRequest` and CORS-exposed `X-Conversation-Id` response header while keeping the exact 7-field `ChatResponse` body unchanged. Server builds history from persisted non-fallback turns and ignores client-supplied `conversation_history`.
+- **User-Private Conversation Endpoints**:
+  - `GET /api/conversations` (`Page[ConversationListItem]`, optional `include_archived`, `limit`, `offset`)
+  - `GET /api/conversations/{conversation_id}` (`ConversationDetailResponse` with ordered `messages` including `structured`)
+  - `PATCH /api/conversations/{conversation_id}` (rename `title` / toggle `is_archived`)
+  - `DELETE /api/conversations/{conversation_id}` (`204 No Content`, cascades to messages)
+- **Concurrency & Quota Guards**: `409 CONVERSATION_BUSY` (`SELECT ... FOR UPDATE` + stale lock recovery), `409 CONVERSATION_FULL` (`CHAT_MAX_MESSAGES_PER_CONVERSATION=200`), `404 CONVERSATION_NOT_FOUND`, and `503 USER_MESSAGE_PERSISTENCE_FAILED`.
+- **Migration `0004_conversations`**: Added `conversations` and `conversation_messages` tables with RLS enabled and composite tenant/user indexes, plus `backend/scripts/purge_old_conversations.py` (`CHAT_RETENTION_DAYS=30`).
+
+### [1.1.0] - 2026-11-28 (Day 8 Additive Chat Orchestration)
+
+#### Added (Non-Breaking)
+- **`POST /api/chat`**: Hardened multi-agent chat orchestration endpoint returning the 7-field `ChatResponse` (`summary`, `evidence`, `caveats`, `recommendations`, `missing_parts`, `report_type`, `currency`) with safe HTTP 200 fallbacks on internal timeout/busy/errors.
+- **`GET /api/chat/status`**: Readiness & configured rate/quota limits check (never reveals secrets).
+- **Rate Limits & Daily Cost Guard**: Per-user sliding window (`20/min`, `CHAT_RATE_LIMITED`) and per-business 24h cap (`200/day`, `CHAT_DAILY_LIMIT`) returning HTTP `429` with `Retry-After` header.
+- **Migration `0003_audit_events`**: Added `audit_events` table with composite index `(business_id, event_type, created_at)`, RLS, and `BEFORE UPDATE` immutability trigger (`chat.query` metadata-only rows).
+
 ### [1.0.0] - 2026-11-15 (Day 6 Contract Freeze)
 
 #### Added

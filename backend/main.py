@@ -5,6 +5,7 @@ Provides the application factory, CORS configuration, router mounting, and lifes
 """
 
 from contextlib import asynccontextmanager
+import time
 import uuid
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -48,7 +49,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # 1. Request context (X-Request-ID) & Security headers middleware
+    # 1. Request context (X-Request-ID), Server-Timing & Security headers middleware
     @app.middleware("http")
     async def request_context_and_security_headers_middleware(request: Request, call_next):
         request_id = request.headers.get("X-Request-ID")
@@ -56,9 +57,13 @@ def create_app() -> FastAPI:
             request_id = str(uuid.uuid4())
         request.state.request_id = request_id
 
+        t0 = time.perf_counter()
         response: Response = await call_next(request)
+        dur_ms = (time.perf_counter() - t0) * 1000.0
 
         response.headers["X-Request-ID"] = request_id
+        response.headers["Server-Timing"] = f"app;dur={dur_ms:.2f}"
+        response.headers["X-Process-Time"] = f"{dur_ms:.2f}ms"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -71,6 +76,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Conversation-Id", "X-Proposal-Ids", "X-Request-ID", "Server-Timing", "X-Process-Time"],
     )
 
     # 3. Canonical Error Envelope Handlers
@@ -86,12 +92,14 @@ def create_app() -> FastAPI:
             413: "REQUEST_ENTITY_TOO_LARGE",
             415: "UNSUPPORTED_MEDIA_TYPE",
             422: "UNPROCESSABLE_ENTITY",
+            429: "TOO_MANY_REQUESTS",
             500: "INTERNAL_SERVER_ERROR",
             503: "SERVICE_UNAVAILABLE",
         }
         err_code = code_map.get(exc.status_code, f"HTTP_{exc.status_code}")
 
         if isinstance(exc.detail, dict):
+            err_code = str(exc.detail.get("code") or err_code)
             msg = exc.detail.get("message", "HTTP Error")
             details = exc.detail
         else:

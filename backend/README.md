@@ -323,6 +323,123 @@ python -m pytest tests/security/test_database_rls_and_indexes.py -m integration
 - [docs/CHANGELOG-API.md](../docs/CHANGELOG-API.md): API contract version history and team governance policy.
 - [docs/day6-api-freeze-announcement.md](../docs/day6-api-freeze-announcement.md): Team sync pack and confirmation checklist.
 
+---
+
+## 12. Performance & Data Integrity Verification (Day 7)
+
+Provides deterministic synthetic fixture loading, read-only SQL invariant checking, async endpoint benchmarking, and N+1/timing regression guards.
+
+### Fixture Loader (Isolated `PERF` Businesses Only)
+```bash
+# Load medium profile (50k transactions, 5k invoices, 20k expenses)
+python backend/scripts/load_fixtures.py --profile medium --seed 42
+
+# Safely remove ONLY the two dedicated PERF test businesses
+python backend/scripts/load_fixtures.py --cleanup --yes
+```
+
+### Data Integrity Check (Read-Only)
+```bash
+# Run all 13 invariants across the whole database (exit 1 on FAIL)
+python backend/scripts/integrity_check.py
+```
+
+### Endpoint Benchmark
+```bash
+# Start uvicorn locally, then benchmark concurrency=1, 10, and pool stress=30
+python backend/scripts/bench_endpoints.py --n 15 --warmup 3
+```
+
+### Regression Tests
+```bash
+python -m pytest tests/test_backend_integrity_integration.py tests/test_backend_perf_regression_integration.py -m integration
+```
+
+---
+
+## 13. Chat Orchestration & Cost Guards (Day 8)
+
+Connects `POST /api/chat` to Member 4's LangGraph pipeline (`graph.workflow.run_chat_query`) with strict tenant isolation, bounded concurrency, rate/daily limits, and safe 7-field fallbacks.
+
+### Configuration Settings (`.env`)
+- `CHAT_TIMEOUT_SECONDS=60`: Max execution time before returning a safe HTTP 200 timeout fallback.
+- `CHAT_MAX_CONCURRENCY=4` / `CHAT_QUEUE_WAIT_SECONDS=5`: Bounded thread pool and semaphore.
+- `CHAT_RATE_LIMIT_PER_MINUTE=20`: In-memory per-user sliding window (`429 CHAT_RATE_LIMITED` + `Retry-After`).
+- `CHAT_DAILY_LIMIT_PER_BUSINESS=200`: Per-business 24h cap via `audit_events` (`429 CHAT_DAILY_LIMIT`).
+- `CHAT_HISTORY_MAX_TURNS=10` / `CHAT_HISTORY_MAX_CHARS=12000`: Server-side history trimming.
+
+### Smoke Script & Live-LLM Tests (Cost Warning)
+> **COST WARNING**: Default `pytest` runs NEVER call OpenAI. Passing `--live` or `RUN_LIVE_LLM=1` executes real LLM calls and spends OpenAI credits.
+
+```bash
+# Run offline/fake smoke check (0 OpenAI credits)
+python backend/scripts/smoke_chat_e2e.py
+python backend/scripts/smoke_chat_e2e.py --cleanup --yes
+
+# Opt-in live LLM smoke check (max 5 calls)
+python backend/scripts/smoke_chat_e2e.py --live --max-calls 5
+python backend/scripts/smoke_chat_e2e.py --cleanup --yes
+
+# Run chat unit & integration suites
+python -m pytest tests/test_backend_chat_unit.py tests/test_backend_chat_integration.py
+```
+
+---
+
+## 14. Persisted Conversations & Retention (Day 9)
+
+Server-side multi-turn conversation persistence (`conversations` + `conversation_messages`, migration `0004_conversations`) with user-private scoping (`(business_id, user_id)`), `SELECT ... FOR UPDATE` turn locking, and `X-Conversation-Id` header propagation.
+
+### Additional Configuration Settings (`.env`)
+- `CHAT_MAX_MESSAGES_PER_CONVERSATION=200`: Maximum persisted messages per conversation (`409 CONVERSATION_FULL`).
+- `CHAT_RETENTION_DAYS=30`: Retention window used by the purge job.
+
+### Retention Purge & Conversation Smoke Scripts
+```bash
+# Dry-run retention purge (prints eligible count only)
+python backend/scripts/purge_old_conversations.py --dry-run
+
+# Execute retention purge
+python backend/scripts/purge_old_conversations.py --yes
+
+# Run offline/fake multi-turn conversation E2E smoke check (0 OpenAI credits)
+python backend/scripts/smoke_conversation_e2e.py
+python backend/scripts/smoke_conversation_e2e.py --cleanup --yes
+
+# Run conversation unit & integration suites
+python -m pytest tests/test_backend_conversation_unit.py tests/test_backend_conversation_integration.py
+```
+
+---
+
+## 15. Action Proposals, Dry-Run Execution & Audit Log (Day 10)
+
+Human-in-the-Loop approval workflow (`action_proposals` table, migration `0005_action_proposals`) with strict payload/evidence verification, `SELECT ... FOR UPDATE` concurrency safety, atomic `audit_events` logging, and `DryRunExecutor` by default.
+
+### Configuration Settings (`.env`)
+- `ACTION_EXECUTION_MODE=dry_run`: Default safe mode (`dry_run` | `live`). Live mode returns `501 EXECUTOR_NOT_CONFIGURED` unless an adapter is registered.
+- `ACTION_PROPOSAL_TTL_DAYS=7`: Expiration window for pending proposals.
+- `ACTION_MAX_PENDING_PER_BUSINESS=100`: Per-business pending proposal cap.
+- `ACTION_MAX_DRAFTS_PER_CALL=5`: Max drafts accepted per chat turn.
+- `ACTION_ALLOWED_AGENTS`: Allowlisted agent names permitted to create proposals.
+
+### Demo Seed, Expiry & Tests
+```bash
+# Idempotently seed 5 demo proposals for DEMO - Sample Traders
+python backend/scripts/seed_demo_proposals.py
+
+# Dry-run stale proposal expiry (default) and apply (--yes)
+python backend/scripts/expire_stale_proposals.py --dry-run
+python backend/scripts/expire_stale_proposals.py --yes
+
+# Run Day 10 unit & integration suites
+python -m pytest tests/test_backend_proposal_unit.py tests/test_backend_proposal_integration.py
+```
+
+
+
+
+
 
 
 

@@ -285,3 +285,36 @@ Path `business_id` must match the caller's JWT token claim. Mismatches return `4
 ### 5.2 Convenience Alias: `GET /api/financial-summary`
 Same response contract and query parameters, automatically scoped to the authenticated caller's `business_id`.
 
+---
+
+## 6. Chat & Persisted Conversations (Days 8–9)
+
+### 6.1 Chat Orchestration
+- `POST /api/chat`: Accepts `{ message, conversation_id?, conversation_history? }`. Returns the exact 7-field `ChatResponse` and sets the CORS-exposed **`X-Conversation-Id`** response header. Server ignores client-supplied `conversation_history` and loads persisted non-fallback history turns when `conversation_id` is present.
+- `GET /api/chat/status`: Returns `{ graph_available, llm_configured, limits }`.
+
+### 6.2 User-Private Conversations (`/api/conversations*`)
+All conversation endpoints are strictly scoped to **`(business_id, user_id)`** from the caller's JWT. Even an `owner` or `admin` in the same business receives `404 CONVERSATION_NOT_FOUND` for another user's private conversation.
+
+- `GET /api/conversations?include_archived=false&limit=50&offset=0` -> `Page[ConversationListItem]` ordered by `last_message_at DESC NULLS LAST, created_at DESC`.
+- `GET /api/conversations/{conversation_id}` -> `ConversationDetailResponse` (`conversation` + ordered `messages`). Assistant messages include `structured` (the 7-field JSON) so the frontend can rehydrate rich evidence/recommendations cards on reload.
+- `PATCH /api/conversations/{conversation_id}` -> Update `title` (1..80 chars) and/or `is_archived`.
+- `DELETE /api/conversations/{conversation_id}` -> Hard-deletes the conversation and cascades to `conversation_messages`, returning `204 No Content`.
+
+---
+
+## 7. Action Proposals & Audit Log (Day 10)
+
+### 7.1 Human-in-the-Loop Action Proposals (`/api/action-proposals*`)
+- `GET /api/action-proposals`: Paginated queue (`Page[ActionProposalListItem]`, any role). Filters: `status`, `action_type`, `risk_level`, `related_entity_type`, `related_entity_id`, `created_from`, `created_to`, `requested_by_me`, `sort_by=created_at|risk_level|expires_at`.
+- `GET /api/action-proposals/summary`: Queue badge counts (`total`, `by_status`, `pending_by_risk`).
+- `GET /api/action-proposals/{proposal_id}`: Full `ActionProposalDetail` (`payload`, `evidence`, `verification`, `execution_result`, `timeline`).
+- `POST /api/action-proposals/{proposal_id}/approve` | `/reject`: `owner`/`admin` only; optional `{ "note": "..." }`.
+- `POST /api/action-proposals/{proposal_id}/cancel`: `owner`/`admin` or requesting user (`pending` only).
+- `POST /api/action-proposals/{proposal_id}/execute`: `owner`/`admin` only; runs `DryRunExecutor` by default (`ACTION_EXECUTION_MODE=dry_run`).
+
+### 7.2 Audit Event Log (`/api/audit-events`)
+- `GET /api/audit-events`: `owner`/`admin` only (`403` for `viewer`). Paginated metadata-only audit log (`event_type`, `actor_type`, `entity_type`, `entity_id`, `proposal_id`, `date_from`, `date_to`).
+
+
+

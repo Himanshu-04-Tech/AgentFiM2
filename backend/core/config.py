@@ -64,6 +64,32 @@ class Settings(BaseSettings):
     FINANCE_ENGINE_MODE: str = "auto"  # "auto" | "engine" | "interim"
     FINANCE_ENGINE_TIMEOUT_SECONDS: float = 20.0
 
+    # Chat Orchestration Hardening Settings (Day 8)
+    CHAT_TIMEOUT_SECONDS: int = 60
+    CHAT_MAX_CONCURRENCY: int = 4
+    CHAT_QUEUE_WAIT_SECONDS: int = 5
+    CHAT_RATE_LIMIT_PER_MINUTE: int = 20
+    CHAT_DAILY_LIMIT_PER_BUSINESS: int = 200
+    CHAT_HISTORY_MAX_TURNS: int = 10
+    CHAT_HISTORY_MAX_CHARS: int = 12000
+    CHAT_MAX_MESSAGES_PER_CONVERSATION: int = 200
+    CHAT_RETENTION_DAYS: int = 30
+
+    # Action Proposals & Human-in-the-Loop Settings (Day 10)
+    ACTION_EXECUTION_MODE: str = "dry_run"  # "dry_run" | "live"
+    ACTION_PROPOSAL_TTL_DAYS: int = 7
+    ACTION_MAX_PENDING_PER_BUSINESS: int = 100
+    ACTION_MAX_DRAFTS_PER_CALL: int = 5
+    ACTION_ALLOWED_AGENTS: List[str] = [
+        "action_planner",
+        "invoice_agent",
+        "expense_agent",
+        "cashflow_agent",
+        "intelligence_agent",
+        "reporting_agent",
+        "demo_seed",
+    ]
+
     model_config = SettingsConfigDict(
         env_file=DOTENV_PATH,
         env_file_encoding="utf-8",
