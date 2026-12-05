@@ -165,7 +165,11 @@ def _build_template_summary(
             ops_parts.append("no overdue invoices" if cnt == 0 else f"{cnt} overdue invoice{'s' if cnt != 1 else ''} total {_money(tot)}")
         if "anomalies_count" in combined_metrics:
             acnt = combined_metrics["anomalies_count"]
-            ops_parts.append(f"{acnt} expense anomalies were detected")
+            ops_parts.append(
+                "1 expense anomaly was detected"
+                if acnt == 1
+                else f"{acnt} expense anomalies were detected"
+            )
         if ops_parts:
             sentences.append("Operations show " + " and ".join(ops_parts) + ".")
 
