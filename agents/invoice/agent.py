@@ -11,6 +11,7 @@ from typing import Any, Dict, Union
 from config.settings import settings
 from graph.state.agent_state import AgentState
 from graph.state.models import AgentResult
+from agents.number_guard import ai_text_numbers_are_valid, collect_valid_numbers
 from agents.tool_source import get_currency_symbol, get_overdue_invoices
 from agents.invoice.prompts import (
     INVOICE_SYSTEM_PROMPT,
@@ -67,6 +68,8 @@ def invoice_agent(state: Union[AgentState, Dict[str, Any]]) -> AgentResult:
             as_of_date=as_of_date,
             today=today,
         )
+        if overdue_result is None:
+            raise ValueError("Invoice tool returned None")
     except Exception as tool_exc:
         logger.warning(
             "Invoice tool execution failed: %s",
@@ -167,14 +170,24 @@ def invoice_agent(state: Union[AgentState, Dict[str, Any]]) -> AgentResult:
             )
             explanation = completion.choices[0].message.parsed
             if explanation is not None:
-                return AgentResult(
-                    agent_name="invoice",
-                    summary=explanation.summary,
-                    metrics=metrics,  # copied straight from tool output!
-                    findings=explanation.findings,
-                    recommendations=explanation.recommendations,
-                    caveats=list(tool_warnings),
-                    requires_approval=False,
+                valid_numbers = collect_valid_numbers(metrics)
+                full_ai_text = " ".join([
+                    explanation.summary,
+                    *explanation.findings,
+                    *explanation.recommendations,
+                ])
+                if ai_text_numbers_are_valid(full_ai_text, valid_numbers):
+                    return AgentResult(
+                        agent_name="invoice",
+                        summary=explanation.summary,
+                        metrics=metrics,  # copied straight from tool output!
+                        findings=explanation.findings,
+                        recommendations=explanation.recommendations,
+                        caveats=list(tool_warnings),
+                        requires_approval=False,
+                    )
+                logger.warning(
+                    "OpenAI invoice text contained unverified figures. Using template fallback."
                 )
         except Exception as ai_exc:
             # Generic error logging without secrets or stack traces

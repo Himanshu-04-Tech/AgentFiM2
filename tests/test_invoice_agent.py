@@ -109,7 +109,7 @@ def test_metrics_match_tool_output_exactly_with_openai():
         summary="You have 4 overdue invoices totaling $20,000.00 requiring immediate follow-up.",
         findings=[
             "Oldest invoice is INV-2024-004 which is 80 days overdue for $5,500.00.",
-            "70% of overdue debt sits in the 30+ days overdue bands.",
+            "Most of the overdue debt sits in the older overdue bands.",
         ],
         recommendations=[
             "Consider sending a payment reminder for invoice INV-2024-004.",
