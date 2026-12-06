@@ -717,3 +717,29 @@ def test_g_secret_never_leaks_on_tool_or_ai_or_input_failures(monkeypatch):
         reporting_agent({"business_id": ""}).model_dump(),
     ):
         assert FAKE_SECRET not in json.dumps(bad_res, default=str)
+
+
+def test_openai_base_url_passed_when_set(monkeypatch):
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "fake-key")
+    monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+
+    explanation = CashFlowExplanation(
+        summary="Cash balance is ₹95,000.00.",
+        findings=[],
+        recommendations=[],
+    )
+    mock_client = _mock_openai_parsed(explanation)
+
+    with (
+        patch("agents.cashflow.agent.get_financial_summary", return_value=_make_summary()),
+        patch("agents.cashflow.agent.forecast_cash_flow", return_value=_make_forecast()),
+        patch("openai.OpenAI", return_value=mock_client) as mock_openai_cls,
+    ):
+        cash_flow_agent({"business_id": "biz_safe_001", "today": DEMO_DATE})
+
+    mock_openai_cls.assert_called_once_with(
+        api_key="fake-key",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        timeout=10,
+        max_retries=1,
+    )

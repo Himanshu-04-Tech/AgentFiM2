@@ -95,6 +95,7 @@ def test_router_openai_fallback_when_call_fails():
             # Verify client was instantiated with timeout=10 and max_retries=1
             mock_openai_cls.assert_called_once_with(
                 api_key="mock-test-key",
+                base_url=None,
                 timeout=10,
                 max_retries=1,
             )

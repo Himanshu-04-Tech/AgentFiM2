@@ -141,6 +141,7 @@ def expense_agent(state: Union[AgentState, Dict[str, Any]]) -> AgentResult:
 
             client = OpenAI(
                 api_key=api_key,
+                base_url=(settings.OPENAI_BASE_URL or None),
                 timeout=10,
                 max_retries=1,
             )

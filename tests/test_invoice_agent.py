@@ -129,6 +129,7 @@ def test_metrics_match_tool_output_exactly_with_openai():
             # Verify OpenAI initialization parameters (timeout=10, max_retries=1)
             mock_openai_cls.assert_called_once_with(
                 api_key="mock-openai-key",
+                base_url=None,
                 timeout=10,
                 max_retries=1,
             )

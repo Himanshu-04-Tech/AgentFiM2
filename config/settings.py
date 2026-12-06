@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     Default model is gpt-4o-mini as required.
     """
     OPENAI_API_KEY: Optional[str] = ""
+    OPENAI_BASE_URL: Optional[str] = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
 
     # Data directories (Member 3: Data & Financial Intelligence)
