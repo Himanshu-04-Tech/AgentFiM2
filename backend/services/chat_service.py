@@ -454,6 +454,22 @@ def execute_chat_query(
 
     assert response is not None
 
+    # 4a. Invoke M4's action planner when invoice/overdue/reminder queries have no inline proposals
+    if (
+        outcome == "ok"
+        and isinstance(raw_result, dict)
+        and "proposals" not in raw_result
+        and any(w in request_data.message.lower() for w in ("invoice", "overdue", "remind"))
+    ):
+        try:
+            from agents.actions import plan_actions
+
+            plan = plan_actions(biz_id_str)
+            if getattr(plan, "proposals", None):
+                raw_result["proposals"] = [p.model_dump(mode="json") for p in plan.proposals[:5]]
+        except Exception as exc:
+            logger.warning(f"Action planner invocation skipped request_id={request_id}: {type(exc).__name__}")
+
     # 4b. Proposal intake hook (never affects the 7-field response or turns good answer into error)
     if (
         outcome == "ok"
