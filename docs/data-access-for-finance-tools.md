@@ -182,3 +182,80 @@ with next(get_db()) as session:
     print("Cash Balance:", summary.cash.total_cash_balance)
 ```
 
+
+---
+
+## 5. Day 12: Data Gaps & Edge-Case Queries for Agent Tools
+
+### 5.1 Agent tools now work for real (database) tenants
+`finance_engine.data.load_business()` used to read only processed CSVs and raw/sample folders.
+Logged-in tenants live in PostgreSQL under a UUID, so every agent tool call for them raised
+`BusinessNotFoundError`.
+
+`backend/services/engine_data_bridge.py` builds the engine's `FinanceData` from the database
+(through `read_api`, tenant-scoped). `create_app()` registers it as a **fallback loader**:
+
+1. `data/processed/<id>/`, then 2. `data/raw/<id>` / `data/samples/<id>` (unchanged, so `biz_001` and the fixtures behave as before), then
+3. **registered fallback loaders**: the DB bridge, for UUID ids only.
+
+No agent code changes are needed: `agents/*/finance_tools.py` work as before.
+Results are cached per tenant and refreshed automatically when any row changes. The cache key is the row count plus the latest `updated_at` per table.
+
+Mapping rules for edge cases:
+
+| DB situation | What the engine receives |
+|---|---|
+| Account `opening_balance` | passed through (the engine computes cash = opening + sum of transactions) |
+| `wallet` account type | `other` |
+| Transaction with no account or an unknown account | first account (or a synthetic "Primary Account") |
+| Transaction category | outflows only, normalised ("Office Supplies" → `supplies`, "GST" → `taxes`) |
+| Invoice without a customer | stable `unknown-customer` counterparty (never a random id) |
+| Invoice status | re-derived from amounts: `paid` / `partially_paid`; `overdue` kept; zero total → `paid` |
+| Invalid customer/vendor email | dropped (record kept) |
+| A record the engine rejects (e.g. a date before 2000) | skipped and logged; the rest still load |
+
+### 5.2 New `read_api` functions
+
+| Function | Use |
+|---|---|
+| `fetch_open_invoices(db, ctx, as_of=None, overdue_only=False, min_days_overdue=1, customer_id=None, sort_by="due_date", limit=None)` | Invoices with money still owed, whatever the stored status (`sent`, `partially_paid`, `overdue`). Returns `InvoiceListItemRead` with `customer_name` and `outstanding_amount`. `sort_by`: `due_date`, `days_overdue`, `amount_due`. Use this instead of `fetch_invoices(status="sent")`, which misses partially paid invoices. |
+| `fetch_business(db, ctx)` | Business profile (currency, timezone, fiscal year start), or `None`. |
+| `fetch_accounts_detail(db, ctx, is_active=None)` | Full accounts, including `opening_balance` and inactive accounts. |
+| `fetch_customers_detail` / `fetch_vendors_detail` | Full rows (email, payment terms, category). |
+| `fetch_data_coverage(db, ctx)` | First/last date and row count per dataset, to tell "no data yet" or "outside our data" apart from a genuine zero. |
+| `fetch_expenses(..., min_amount=...)` | New filter for the `get_expense_anomalies` contract. |
+
+### 5.3 Stricter inputs (each raises `ValueError` with a clear message)
+- `limit` must be 1–100000. `limit=0` used to mean *unlimited*.
+- `start_date` after `end_date` (it used to return an empty list silently).
+- Unknown `transaction_type` / `status` values (a typo used to look like "no data").
+- A `business_id` that is not a UUID.
+- Category filters ignore case and surrounding spaces (`"software"` matches `"Software"`).
+
+---
+
+## 6. Calculation Accuracy Validation (Day 12)
+
+`tests/test_backend_calculation_accuracy.py` runs the five known datasets (`biz_fx_steady`, `biz_fx_crunch`, `biz_fx_anomaly`, `biz_fx_thin`, `biz_001`) through the **backend path**. It converts each dataset into the rows PostgreSQL stores, sends them through `engine_data_bridge` → engine and through both `/financial-summary` providers, and compares the results against three independent references:
+
+| Reference | Result |
+|---|---|
+| The bank's printed totals on the `biz_001` HDFC statements (Jul–Sep, Oct): debits, credits, closing balance | exact match |
+| Golden snapshots (`tests/snapshots/reporting`), the agent tool wrappers for daily and monthly cadence | byte-for-byte match on all 5 × 2 |
+| The engine run directly on the canonical data: 12 tools × 5 datasets, every field | exact, apart from the 2 documented gaps below |
+| `RealEngineSummaryProvider` and `InterimSummaryProvider` KPIs vs the engine | exact |
+
+### Bugs found and fixed
+- **Forecast double-counted receipts on DB data (critical).** The DB has no transaction → invoice link column. As a result, invoice receipts counted both as expected collections and in the "other inflows" run rate, and `revenue_collected` was 0.
+  - Effect: the cash-crunch business showed risk **low** instead of high, with a projected balance ₹2.49 lakh too high.
+  - Fix: the bridge now rebuilds links from the narration and reference using the ETL's rule (`INV-1001` pattern, plus whole-token match on stored invoice numbers). It links inflows only and never guesses an unknown number.
+- **Overdue label lost:** a partially paid invoice stored as `overdue` was relabelled `partially_paid`. The stored label is now kept.
+- **Interim provider:** `total_outstanding` included draft and foreign-currency invoices, which the engine excludes. Category labels rendered as `Professional_Services`.
+
+### Known gaps (the DB schema has no column, so they are asserted explicitly)
+| Field | DB path gives | Why | Fix needs |
+|---|---|---|---|
+| `billed_net` / `billed_tax` (revenue tool) | gross amount, tax 0 | only `invoices.amount_total` is stored | an `invoices.tax_amount` column + import column (API change) |
+| `incurred_unpaid` | 0 | no expense `is_paid` / `due_date` columns | `expenses.is_paid`, `expenses.due_date` (API change) |
+
+No agent or backend endpoint reads these fields today. Agent summaries use inflows, outflows, net cash flow, cash balance and receivables, all of which are exact.

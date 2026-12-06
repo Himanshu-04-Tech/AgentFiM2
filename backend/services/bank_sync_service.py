@@ -14,7 +14,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, text
+from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
@@ -30,6 +30,7 @@ from backend.models.constants import (
     USER_ROLE_OWNER,
 )
 from backend.models.integration_connection import IntegrationConnection
+from backend.models.transactions import Transaction
 from backend.schemas.integrations import (
     AccountSyncResult,
     IntegrationStatusRead,
@@ -95,9 +96,20 @@ def _get_or_create_mock_accounts(
                 institution_name="Mock Bank",
                 account_number_last4=last4,
                 currency=currency,
+                # The engine derives cash as opening_balance + sum(transactions), so the
+                # feed's opening balance must be stored as opening_balance, not only current.
+                opening_balance=opening_bal,
                 current_balance=opening_bal,
             )
             db.add(acc)
+            created_any = True
+        elif (
+            Decimal(acc.opening_balance or 0) == Decimal("0")
+            and (acc.institution_name or "") == "Mock Bank"
+            and opening_bal != Decimal("0")
+        ):
+            # Repair accounts created before opening_balance was stored (Day 11 rows).
+            acc.opening_balance = opening_bal
             created_any = True
         accounts_by_name[acc_name] = acc
     if created_any:
@@ -105,6 +117,43 @@ def _get_or_create_mock_accounts(
         for acc in accounts_by_name.values():
             db.refresh(acc)
     return accounts_by_name
+
+
+def _account_net(
+    db: Session,
+    business_id: uuid.UUID,
+    account_id: uuid.UUID,
+    *,
+    before: Optional[date] = None,
+    after: Optional[date] = None,
+) -> Decimal:
+    """Sum of inflows minus outflows for one account (optionally strictly before/after a date)."""
+    signed = func.coalesce(
+        func.sum(
+            case(
+                (Transaction.transaction_type == "inflow", Transaction.amount),
+                else_=-Transaction.amount,
+            )
+        ),
+        0,
+    )
+    stmt = select(signed).where(Transaction.business_id == business_id, Transaction.account_id == account_id)
+    if before is not None:
+        stmt = stmt.where(Transaction.transaction_date < before)
+    if after is not None:
+        stmt = stmt.where(Transaction.transaction_date > after)
+    return Decimal(str(db.scalar(stmt) or 0)).quantize(Decimal("0.01"))
+
+
+def _account_row_count(db: Session, business_id: uuid.UUID, account_id: uuid.UUID) -> int:
+    return int(
+        db.scalar(
+            select(func.count(Transaction.id)).where(
+                Transaction.business_id == business_id, Transaction.account_id == account_id
+            )
+        )
+        or 0
+    )
 
 
 def sync_mock_bank(
@@ -190,12 +239,18 @@ def sync_mock_bank(
         feeds = []
         for acc_key, acc_name, last4, opening_bal in MOCK_ACCOUNTS_SPEC:
             acc_obj = accounts_by_name[acc_name]
+            # Balance at the start of the window = opening + everything already booked before
+            # it, so the feed's running balances continue from the previous sync (W-12).
+            window_opening = (
+                Decimal(acc_obj.opening_balance or 0)
+                + _account_net(db, business_id, acc_obj.id, before=d_from)
+            ).quantize(Decimal("0.01"))
             feed = generate_account_feed(
                 business_id=business_id,
                 account_key=acc_key,
                 account_name=acc_name,
                 last4=last4,
-                opening_balance=opening_bal,
+                opening_balance=window_opening,
                 date_from=d_from,
                 date_to=d_to,
                 inject_faults=request_data.inject_faults,
@@ -233,6 +288,8 @@ def sync_mock_bank(
             account_id_by_name=id_by_name,
             currency=currency,
         )
+
+        rows_before = {name: _account_row_count(db, business_id, acc.id) for name, acc in accounts_by_name.items()}
 
         # Feed through the existing ImportService pipeline (Postgres + data/processed/<business_id>/)
         importer = ImportService(db)
@@ -282,9 +339,19 @@ def sync_mock_bank(
         conn.cursor = {"last_synced_date": new_cursor_date}
         conn.last_error_code = None
 
+        balance_warnings: List[str] = []
         for feed in feeds:
             acc = accounts_by_name[feed.account_name]
-            acc.current_balance = feed.closing_balance
+            # Ledger truth: opening + every booked transaction (all windows, all sources).
+            ledger_balance = (Decimal(acc.opening_balance or 0) + _account_net(db, business_id, acc.id)).quantize(
+                Decimal("0.01")
+            )
+            acc.current_balance = ledger_balance
+            # Reconcile with the bank's closing balance when nothing is booked after the window.
+            if _account_net(db, business_id, acc.id, after=d_to) == Decimal("0") and ledger_balance != feed.closing_balance:
+                balance_warnings.append(
+                    f"balance_mismatch:{feed.account_name}: ledger {ledger_balance} != bank closing {feed.closing_balance}"
+                )
 
         from backend.services.processed_store import sync_processed_transactions
 
@@ -312,29 +379,20 @@ def sync_mock_bank(
         )
         db.commit()
 
-        # Build per-account summary
+        # Build per-account summary from actual DB row counts (exact, no approximation)
         acc_results: List[AccountSyncResult] = []
-        for idx_f, feed in enumerate(feeds):
+        for feed in feeds:
+            acc = accounts_by_name[feed.account_name]
             f_cnt = len(feed.rows)
             err_cnt = sum(1 for r in feed.rows if r.is_faulty)
-            # Distribute aggregate inserted/dup proportionally if single-account detail not split by ImportService
-            if len(feeds) == 1:
-                ins_cnt = imp_res.inserted_rows
-                dup_cnt = imp_res.duplicate_rows
-            else:
-                # Approximate clean split when both accounts ran together
-                clean_cnt = f_cnt - err_cnt
-                ins_cnt = clean_cnt if imp_res.inserted_rows == (total_fetched - imp_res.error_rows) else (
-                    imp_res.inserted_rows // len(feeds) if idx_f == 0 else imp_res.inserted_rows - (imp_res.inserted_rows // len(feeds))
-                )
-                dup_cnt = max(0, clean_cnt - ins_cnt)
+            ins_cnt = max(0, _account_row_count(db, business_id, acc.id) - rows_before[feed.account_name])
             acc_results.append(
                 AccountSyncResult(
-                    id=accounts_by_name[feed.account_name].id,
+                    id=acc.id,
                     name=feed.account_name,
                     fetched=f_cnt,
                     inserted=ins_cnt,
-                    duplicates=dup_cnt,
+                    duplicates=max(0, f_cnt - err_cnt - ins_cnt),
                     errors=err_cnt,
                 )
             )
@@ -356,7 +414,7 @@ def sync_mock_bank(
                 errors=imp_res.error_rows,
             ),
             processed_files_written=True,
-            warnings=list(imp_res.warnings or []),
+            warnings=list(imp_res.warnings or []) + balance_warnings,
         )
     except HTTPException as exc:
         db.rollback()

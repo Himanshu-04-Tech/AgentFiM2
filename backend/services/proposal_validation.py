@@ -7,6 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 import hashlib
 import json
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
@@ -85,6 +86,42 @@ def _json_depth(obj: Any, current: int = 0) -> int:
             return current + 1
         return max(_json_depth(v, current + 1) for v in obj)
     return current
+
+
+MAX_EXPENSE_REVIEW_WINDOW_DAYS = 366
+MAX_EVIDENCE_TEXT_CHARS = 100
+
+
+def _find_non_json_value(obj: Any, path: str = "payload") -> Optional[str]:
+    """
+    Path of the first value that cannot be stored as standard JSON (NaN/Infinity floats,
+    non-finite Decimals, sets, bytes, arbitrary objects), or None when everything is fine.
+    PostgreSQL JSONB rejects NaN/Infinity, and json.dumps fails on unknown types, so such
+    payloads must be refused up front instead of crashing intake at insert time.
+    """
+    if obj is None or isinstance(obj, (bool, str, int)):
+        return None
+    if isinstance(obj, float):
+        return None if math.isfinite(obj) else path
+    if isinstance(obj, Decimal):
+        return None if obj.is_finite() else path
+    if isinstance(obj, (datetime, date, uuid.UUID)):
+        return None
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if not isinstance(k, (str, int)):
+                return f"{path}.<key>"
+            bad = _find_non_json_value(v, f"{path}.{k}")
+            if bad:
+                return bad
+        return None
+    if isinstance(obj, (list, tuple)):
+        for i, v in enumerate(obj):
+            bad = _find_non_json_value(v, f"{path}[{i}]")
+            if bad:
+                return bad
+        return None
+    return path
 
 
 def _canonical_normalize(obj: Any) -> Any:
@@ -217,6 +254,8 @@ class ExpenseReviewPayload(BaseModel):
                 raise ValueError("Either expense_id OR (category, date_from, date_to) must be provided")
             if self.date_to < self.date_from:
                 raise ValueError("date_to must be on or after date_from")
+            if (self.date_to - self.date_from).days + 1 > MAX_EXPENSE_REVIEW_WINDOW_DAYS:
+                raise ValueError(f"date window may be at most {MAX_EXPENSE_REVIEW_WINDOW_DAYS} days")
         return self
 
 
@@ -224,9 +263,16 @@ class CashFlowAlertPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     alert_type: str = Field(..., min_length=1, max_length=64)
-    threshold: Decimal
+    threshold: Decimal = Field(..., allow_inf_nan=False, max_digits=18, decimal_places=2)
     projected_date: date
     message: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("projected_date")
+    @classmethod
+    def check_projected_date(cls, v: date) -> date:
+        if not (date(2000, 1, 1) <= v <= date(2100, 12, 31)):
+            raise ValueError("projected_date must be between 2000-01-01 and 2100-12-31")
+        return v
 
     @field_validator("message", mode="before")
     @classmethod
@@ -246,6 +292,34 @@ class EvidenceItem(BaseModel):
     metric: str = Field(..., min_length=1, max_length=80)
     value: Any
     as_of: Optional[str] = Field(None, max_length=40)
+
+    @field_validator("tool", "metric", mode="before")
+    @classmethod
+    def check_label(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            raise ValueError("must be a string")
+        return strip_control_chars(v).strip()
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def check_value(cls, v: Any) -> Any:
+        """Evidence values are scalars: a number or a short string (no objects, lists, NaN)."""
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            raise ValueError("value must be a number or a short string, not a boolean")
+        if isinstance(v, int):
+            return v
+        if isinstance(v, (float, Decimal)):
+            if not (math.isfinite(v) if isinstance(v, float) else v.is_finite()):
+                raise ValueError("value must be a finite number")
+            return str(v) if isinstance(v, Decimal) else v
+        if isinstance(v, str):
+            cleaned = strip_control_chars(v).strip()
+            if len(cleaned) > MAX_EVIDENCE_TEXT_CHARS:
+                raise ValueError(f"value may be at most {MAX_EVIDENCE_TEXT_CHARS} characters")
+            return cleaned
+        raise ValueError("value must be a number or a short string")
 
 
 _PAYLOAD_MODELS = {
@@ -316,6 +390,15 @@ def validate_draft_structure(
     raw_payload = raw_draft.get("payload")
     if not isinstance(raw_payload, dict):
         issues.append(ValidationIssue(code=ERR_PAYLOAD_INVALID, field="payload", message="payload must be an object"))
+        return None, issues
+
+    bad_path = _find_non_json_value(raw_payload)
+    if bad_path:
+        issues.append(ValidationIssue(
+            code=ERR_PAYLOAD_INVALID,
+            field=bad_path,
+            message="payload values must be JSON-safe (no NaN/Infinity, sets, bytes or objects)",
+        ))
         return None, issues
 
     validated_payload: Dict[str, Any]

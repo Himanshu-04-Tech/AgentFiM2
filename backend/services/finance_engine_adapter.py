@@ -250,7 +250,8 @@ class RealEngineSummaryProvider:
 
             issue_d = inv.invoice_date
             due_d = inv.due_date if inv.due_date >= issue_d else issue_d
-            cust_id_str = str(inv.customer_id) if inv.customer_id else str(uuid.uuid4())
+            # Stable placeholder (not uuid4) so the same data always yields the same output
+            cust_id_str = str(inv.customer_id) if inv.customer_id else "unknown-customer"
 
             m3_invoices.append(
                 M3Invoice(
@@ -404,7 +405,7 @@ class InterimSummaryProvider:
                 share_pct = ((amt / total_expenses) * Decimal("100.00")).quantize(Decimal("0.01"))
                 top_cats.append(
                     ExpenseCategoryBreakdown(
-                        category=cat.title(),
+                        category=str(cat).replace("_", " ").strip().title(),
                         amount=amt,
                         share_pct=share_pct,
                     )
@@ -429,8 +430,13 @@ class InterimSummaryProvider:
         overdue_cnt = 0
         open_cnt = 0
 
+        base_ccy = (currency or "INR").upper()
         for inv in data.invoices:
-            if getattr(inv, "status", "") in ("paid", "void"):
+            # Same scope as the engine's calculate_receivables: drafts are not billed yet, and
+            # foreign-currency invoices are excluded (no FX conversion).
+            if getattr(inv, "status", "") in ("paid", "void", "draft"):
+                continue
+            if str(getattr(inv, "currency", None) or base_ccy).upper() != base_ccy:
                 continue
             balance = Decimal(str(inv.amount_total)) - Decimal(str(inv.amount_paid))
             if balance > Decimal("0.00"):
