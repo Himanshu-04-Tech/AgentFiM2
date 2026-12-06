@@ -105,3 +105,51 @@ stateDiagram-v2
 1. **M4 (`graph/workflow/chat.py`)**: Confirm `run_chat_query` attaches `proposals` (using `invoice_reminder_email` + structured `evidence` objects) when `plan_actions` runs.
 2. **M1 (Frontend)**: Confirm `X-Proposal-Ids` header vs `/api/action-proposals/summary` polling behavior after chat turns.
 3. **M2/M4 (Day 11)**: Register the live SMTP/email adapter via `action_executors.register_executor("invoice_reminder_email", ...)` and keep `ACTION_EXECUTION_MODE=dry_run` in demo until verified.
+
+---
+
+## 5. Day 12: Payload & Evidence Verification Hardening
+
+### 5.1 Fixed: engine-backed evidence checks crashed
+- `invoice_days_overdue` built engine invoices with non-existent fields (`total_amount`, `paid_amount`), so **every** check raised a ValidationError.
+- `category_total` used the wrong `Period` fields and a non-existent `by_category`.
+
+Both now build engine inputs with `engine_data_bridge` (the same DB → engine mapping the agent tools use), so the backend checks numbers against exactly what the agent saw. Category names are normalised (`"office supplies"` → `supplies`).
+
+### 5.2 Verifiable metrics (tolerance 0.01)
+
+| metric | needs | recomputed from |
+|---|---|---|
+| `invoice_outstanding` | `payload.invoice_id` | `amount_total - amount_paid` |
+| `invoice_days_overdue` | `payload.invoice_id` + `as_of` | `calculate_overdue_invoices` |
+| `expense_amount` | `payload.expense_id` | `Expense.amount` |
+| `category_total` | `payload.category`, `date_from`, `date_to` | `calculate_expenses` (incurred, by category) |
+| **`overdue_total`** (new) | `as_of` | `calculate_overdue_invoices(...).total_amount` |
+| **`overdue_count`** (new) | `as_of` | `calculate_overdue_invoices(...).count` |
+| **`projected_balance`** (new) | `payload.projected_date` + `as_of` (horizon 1–365 days) | `forecast_cash_flow` |
+
+Outcomes for each evidence item:
+- **Recomputed and equal:** the check passes.
+- **Recomputed and different:** `EVIDENCE_MISMATCH`, and the draft is rejected.
+- **Verifiable metric whose value is not a finite number, or whose `as_of` is not `YYYY-MM-DD`:** `PAYLOAD_INVALID`, and the draft is rejected.
+- **Unknown metric, missing context, foreign-currency invoice, or engine/DB error:** the check is marked `unverified` with a reason. The draft is kept, and intake never crashes.
+
+### 5.3 Stricter payload validation (`PAYLOAD_INVALID`)
+- Payloads must be JSON-safe: no NaN/Infinity, sets, bytes or arbitrary objects. Such values used to crash intake at insert time.
+- Evidence `value` must be a number or a string of at most 100 characters. Objects, lists, booleans and NaN are refused.
+- `cash_flow_alert.threshold` must be finite with at most 2 decimals. `projected_date` must fall within 2000–2100.
+- The `expense_review` category window may be at most 366 days.
+
+### 5.4 `cc` recipient binding (anti-exfiltration)
+`payload.cc` was passed straight to the email provider without any check. Every `cc` address must now be either the customer's email on file or an **active user of the same business**. Otherwise the draft is rejected with `PAYLOAD_RECIPIENT_MISMATCH`, and the check runs again at execution. A `cc` that repeats an address or duplicates `to_email` is `PAYLOAD_INVALID`.
+
+### 5.5 Action planner proposals are now verifiable
+`agents/actions/planner.py` emits its own shape (`send_payment_reminder`, float `amount`, `evidence: ["tool", "date"]`, no recipient). Intake now adapts that shape first (`backend/services/proposal_draft_adapter.py`):
+- **Action type:** becomes `invoice_reminder_email`.
+- **Recipient:** `to_email` is filled **server-side from the customer on file**.
+- **Message:** subject and body are rendered from DB values.
+- **Evidence:** `amount` and `days_overdue` become structured `invoice_outstanding` / `invoice_days_overdue` evidence with `as_of`, which the verifier recomputes.
+- **Idempotency:** `proposal_id` becomes the `idempotency_key`.
+- **Tenant check:** a `business_id` for another tenant is rejected.
+
+**Still open (M4):** `graph/workflow/chat.py::run_chat_query` does not yet return `proposals`, and the graph never calls `plan_actions`, so no agent draft reaches intake today. When this is wired, return the planner's proposals as dicts (or models) under `proposals`. No reshaping is needed.

@@ -285,3 +285,30 @@ def test_chat_answer_still_has_exactly_seven_keys(monkeypatch):
     assert isinstance(fail_out, dict)
     assert set(fail_out.keys()) == SEVEN_KEYS
     assert len(fail_out) == 7
+
+
+def test_tie_break_order_is_stable_by_invoice_id():
+    """Verify invoices tying on days_overdue and amount are ordered deterministically by invoice_id."""
+    inv_b = OverdueInvoice(
+        invoice_id="INV-B",
+        customer_id="CUST-2",
+        due_date="2026-10-10",
+        amount=5000.0,
+        days_overdue=26,
+    )
+    inv_a = OverdueInvoice(
+        invoice_id="INV-A",
+        customer_id="CUST-1",
+        due_date="2026-10-10",
+        amount=5000.0,
+        days_overdue=26,
+    )
+
+    with patch("agents.actions.planner.get_overdue_invoices", return_value=_create_mock_overdue_result([inv_b, inv_a])):
+        plan_ba = plan_actions("biz_001", as_of_date="2026-11-05")
+
+    with patch("agents.actions.planner.get_overdue_invoices", return_value=_create_mock_overdue_result([inv_a, inv_b])):
+        plan_ab = plan_actions("biz_001", as_of_date="2026-11-05")
+
+    assert [p.target for p in plan_ba.proposals] == ["INV-A", "INV-B"]
+    assert [p.target for p in plan_ab.proposals] == ["INV-A", "INV-B"]

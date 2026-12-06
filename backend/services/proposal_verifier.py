@@ -1,15 +1,39 @@
 """
-Entity & Evidence Verifier for Action Proposals (Day 10).
+Entity & Evidence Verifier for Action Proposals (Day 10, hardened Day 12).
 
 - Verifies linked entities exist in the caller's business via scoped() queries.
-- Enforces invoice_reminder_email recipient == Customer.email on file (anti-exfiltration).
+- Enforces invoice_reminder_email recipient == Customer.email on file (anti-exfiltration),
+  and (Day 12) every ``cc`` address must be the customer or an active user of the business.
 - Recomputes verifiable evidence metrics using read_api / Member 3's finance_engine
-  (never invents new finance formulas in the backend).
+  (never invents new finance formulas in the backend). Engine inputs are built with the same
+  DB -> engine mapping the agent tools use (engine_data_bridge), so the backend checks the
+  numbers against exactly what the agent saw.
+
+Verifiable metrics (tolerance 0.01):
+
+| metric                 | needs                                   | recomputed from                              |
+|------------------------|-----------------------------------------|----------------------------------------------|
+| invoice_outstanding    | payload.invoice_id                      | Invoice.amount_total - amount_paid           |
+| invoice_days_overdue   | payload.invoice_id (+ evidence as_of)   | calculate_overdue_invoices                   |
+| expense_amount         | payload.expense_id                      | Expense.amount                               |
+| category_total         | payload.category, date_from, date_to    | calculate_expenses (incurred, by category)   |
+| overdue_total          | evidence as_of                          | calculate_overdue_invoices(...).total_amount |
+| overdue_count          | evidence as_of                          | calculate_overdue_invoices(...).count        |
+| projected_balance      | payload.projected_date (+ as_of)        | forecast_cash_flow(horizon = date - as_of)   |
+
+Outcomes per evidence item:
+* recomputed and equal          -> check passed
+* recomputed and different      -> EVIDENCE_MISMATCH (draft rejected)
+* known metric, value not a finite number, or as_of not a date -> PAYLOAD_INVALID (rejected)
+* unknown metric, missing context, foreign currency, engine error -> check "unverified"
+  (draft kept, verification.status = "unverified"; never crashes intake)
 """
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional, Tuple
+import logging
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
 
 from sqlalchemy.orm import Session
@@ -25,17 +49,32 @@ from backend.models.constants import (
 from backend.models.customers import Customer
 from backend.models.expenses import Expense
 from backend.models.invoices import Invoice
+from backend.models.users import User
 from backend.models.vendors import Vendor
 from backend.services.proposal_validation import (
     ERR_ENTITY_NOT_ACTIONABLE,
     ERR_ENTITY_NOT_FOUND,
     ERR_EVIDENCE_MISMATCH,
+    ERR_PAYLOAD_INVALID,
     ERR_PAYLOAD_RECIPIENT_MISMATCH,
     ValidationIssue,
 )
 from backend.services.query_filters import scoped
 
+logger = logging.getLogger(__name__)
+
 EVIDENCE_TOLERANCE = Decimal("0.01")
+MAX_FORECAST_HORIZON_DAYS = 365
+
+VERIFIABLE_METRICS = frozenset({
+    "invoice_outstanding",
+    "invoice_days_overdue",
+    "expense_amount",
+    "category_total",
+    "overdue_total",
+    "overdue_count",
+    "projected_balance",
+})
 
 _ENTITY_MODELS = {
     "invoice": Invoice,
@@ -46,105 +85,43 @@ _ENTITY_MODELS = {
 }
 
 
+_DEFAULT_BUSINESS = SimpleNamespace(name="Business", currency="INR", industry=None, fiscal_year_start_month=4)
+
+
+class _Unverifiable(Exception):
+    """Raised inside a metric check when it cannot be recomputed (not a mismatch)."""
+
+
 def _to_decimal(val: Any) -> Optional[Decimal]:
+    """Finite Decimal from a number or numeric string ('1,500.00'); None otherwise (incl. NaN/Inf)."""
     if val is None or isinstance(val, bool):
         return None
     try:
-        return Decimal(str(val).replace(",", "").strip())
+        dec = Decimal(str(val).replace(",", "").strip())
     except (InvalidOperation, ValueError):
+        return None
+    return dec if dec.is_finite() else None
+
+
+def _parse_date(raw: Any) -> Optional[date]:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    if isinstance(raw, date):
+        return raw
+    try:
+        return date.fromisoformat(str(raw).strip()[:10])
+    except ValueError:
         return None
 
 
 def _parse_as_of(raw: Optional[str]) -> date:
-    if raw:
-        try:
-            return date.fromisoformat(str(raw).strip()[:10])
-        except ValueError:
-            pass
-    return date.today()
+    """Backward-compatible helper: evidence as_of, defaulting to today."""
+    return _parse_date(raw) or date.today()
 
 
-def _to_finance_data(
-    *,
-    business_id: uuid.UUID,
-    biz: Optional[Business],
-    invoices: List[Invoice],
-    expenses: List[Expense],
-):
-    from finance_engine.data import FinanceData
-    from finance_engine.schema.canonical import (
-        Business as M3Business,
-        Expense as M3Expense,
-        ExpenseCategory,
-        Invoice as M3Invoice,
-        InvoiceLineItem,
-        InvoiceStatus,
-    )
-
-    biz_str = str(business_id)
-    currency = str(getattr(biz, "currency", "INR") or "INR")
-    m3_biz = M3Business(
-        business_id=biz_str,
-        name=str(getattr(biz, "name", "Business") or "Business"),
-        base_currency=currency,
-        fiscal_year_start_month=int(getattr(biz, "fiscal_year_start_month", 4) or 4),
-    )
-
-    m3_invoices = []
-    for inv in invoices:
-        st_val = str(inv.status)
-        m3_st = InvoiceStatus(st_val) if st_val in InvoiceStatus._value2member_map_ else InvoiceStatus.sent
-        total_amt = Decimal(inv.amount_total)
-        paid_amt = Decimal(inv.amount_paid)
-        m3_invoices.append(
-            M3Invoice(
-                invoice_id=str(inv.id),
-                business_id=biz_str,
-                customer_id=str(inv.customer_id),
-                invoice_number=inv.invoice_number,
-                issue_date=inv.invoice_date,
-                due_date=inv.due_date,
-                status=m3_st,
-                currency=str(inv.currency or currency),
-                line_items=[
-                    InvoiceLineItem(
-                        description="Invoice total",
-                        quantity=Decimal("1"),
-                        unit_price=total_amt,
-                        tax_rate=Decimal("0"),
-                    )
-                ],
-                total_amount=total_amt,
-                paid_amount=paid_amt,
-            )
-        )
-
-    m3_expenses = []
-    for exp in expenses:
-        cat_raw = str(exp.category or "other").strip().lower()
-        m3_cat = ExpenseCategory(cat_raw) if cat_raw in ExpenseCategory._value2member_map_ else ExpenseCategory.other
-        m3_expenses.append(
-            M3Expense(
-                expense_id=str(exp.id),
-                business_id=biz_str,
-                vendor_id=str(exp.vendor_id) if exp.vendor_id else None,
-                category=m3_cat,
-                expense_date=exp.expense_date,
-                amount=Decimal(exp.amount),
-                currency=str(exp.currency or currency),
-                description=exp.description or "",
-            )
-        )
-
-    return FinanceData(
-        business=m3_biz,
-        accounts=[],
-        counterparties=[],
-        transactions=[],
-        invoices=m3_invoices,
-        expenses=m3_expenses,
-    )
-
+# ----------------------------------------------------------------------------- #
+# Entity verification
+# ----------------------------------------------------------------------------- #
 
 def verify_proposal_entity(
     db: Session,
@@ -157,6 +134,7 @@ def verify_proposal_entity(
 ) -> List[ValidationIssue]:
     """
     Verify target entity ownership, actionability, and recipient binding.
+    Runs at intake and again before execution.
     """
     if action_type == PROPOSAL_ACTION_INVOICE_REMINDER:
         inv_id = uuid.UUID(str(payload["invoice_id"]))
@@ -180,7 +158,7 @@ def verify_proposal_entity(
 
         cust = db.scalars(
             scoped(Customer, business_id).where(Customer.id == inv.customer_id)
-        ).first()
+        ).first() if inv.customer_id else None
         cust_email = (cust.email or "").strip().lower() if cust and cust.email else ""
         draft_email = str(payload.get("to_email") or "").strip().lower()
         if not cust_email or cust_email != draft_email:
@@ -189,6 +167,10 @@ def verify_proposal_entity(
                 field="payload.to_email",
                 message="Recipient email does not match customer email on file",
             )]
+
+        cc_issues = _verify_cc(db, business_id=business_id, payload=payload, customer_email=cust_email)
+        if cc_issues:
+            return cc_issues
         return []
 
     if action_type == PROPOSAL_ACTION_EXPENSE_REVIEW and payload.get("expense_id"):
@@ -219,6 +201,206 @@ def verify_proposal_entity(
     return []
 
 
+def _verify_cc(
+    db: Session,
+    *,
+    business_id: uuid.UUID,
+    payload: Dict[str, Any],
+    customer_email: str,
+) -> List[ValidationIssue]:
+    """
+    Each cc must be the customer's own address or an active user of the same business, so a
+    draft cannot copy invoice details to an outside address.
+    """
+    cc_list = payload.get("cc") or []
+    if not cc_list:
+        return []
+    wanted = [str(c or "").strip().lower() for c in cc_list]
+    to_email = str(payload.get("to_email") or "").strip().lower()
+    if len(set(wanted)) != len(wanted) or to_email in wanted:
+        return [ValidationIssue(
+            code=ERR_PAYLOAD_INVALID,
+            field="payload.cc",
+            message="cc must not repeat an address or duplicate to_email",
+        )]
+
+    others = [c for c in wanted if c != customer_email]
+    if not others:
+        return []
+    user_emails = {
+        (u.email or "").strip().lower()
+        for u in db.scalars(
+            scoped(User, business_id).where(User.is_active.is_(True))
+        ).all()
+    }
+    for idx, addr in enumerate(wanted):
+        if addr != customer_email and addr not in user_emails:
+            return [ValidationIssue(
+                code=ERR_PAYLOAD_RECIPIENT_MISMATCH,
+                field=f"payload.cc[{idx}]",
+                message="cc address must be the customer email on file or a user of this business",
+            )]
+    return []
+
+
+# ----------------------------------------------------------------------------- #
+# Evidence verification
+# ----------------------------------------------------------------------------- #
+
+class _EvidenceContext:
+    """Lazily loads what each metric needs, at most once per draft."""
+
+    def __init__(self, db: Session, business_id: uuid.UUID, payload: Dict[str, Any]):
+        self.db = db
+        self.business_id = business_id
+        self.payload = payload
+        self._cache: Dict[str, Any] = {}
+
+    def _memo(self, key: str, loader: Callable[[], Any]) -> Any:
+        if key not in self._cache:
+            self._cache[key] = loader()
+        return self._cache[key]
+
+    def business(self) -> Optional[Business]:
+        return self._memo(
+            "business", lambda: self.db.query(Business).filter(Business.id == self.business_id).first()
+        )
+
+    def invoice(self) -> Optional[Invoice]:
+        def load():
+            raw = self.payload.get("invoice_id")
+            if not raw:
+                return None
+            try:
+                inv_id = uuid.UUID(str(raw))
+            except (ValueError, TypeError):
+                return None
+            return self.db.scalars(scoped(Invoice, self.business_id).where(Invoice.id == inv_id)).first()
+        return self._memo("invoice", load)
+
+    def expense(self) -> Optional[Expense]:
+        def load():
+            raw = self.payload.get("expense_id")
+            if not raw:
+                return None
+            try:
+                exp_id = uuid.UUID(str(raw))
+            except (ValueError, TypeError):
+                return None
+            return self.db.scalars(scoped(Expense, self.business_id).where(Expense.id == exp_id)).first()
+        return self._memo("expense", load)
+
+    def tenant_data(self):
+        """Whole-tenant FinanceData, mapped exactly like the agent tools see it."""
+        def load():
+            from backend.services.engine_data_bridge import load_finance_data_from_db
+
+            data = load_finance_data_from_db(str(self.business_id), db=self.db)
+            if data is None:
+                raise _Unverifiable("business data unavailable")
+            return data
+        return self._memo("tenant_data", load)
+
+    def base_currency(self) -> str:
+        biz = self.business()
+        return str(getattr(biz, "currency", None) or "INR").upper()
+
+
+def _single_invoice_data(ctx: _EvidenceContext, inv: Invoice):
+    from backend.services.engine_data_bridge import BridgeInputs, build_finance_data
+
+    biz = ctx.business() or _DEFAULT_BUSINESS
+    return build_finance_data(str(ctx.business_id), BridgeInputs(business=biz, invoices=[inv])).data
+
+
+def _check_invoice_outstanding(ctx: _EvidenceContext, as_of: date) -> Tuple[Decimal, str]:
+    inv = ctx.invoice()
+    if inv is None:
+        raise _Unverifiable("payload.invoice_id missing or not found")
+    return Decimal(inv.amount_total) - Decimal(inv.amount_paid), ""
+
+
+def _check_invoice_days_overdue(ctx: _EvidenceContext, as_of: date) -> Tuple[Decimal, str]:
+    from finance_engine.calculations import calculate_overdue_invoices
+
+    inv = ctx.invoice()
+    if inv is None:
+        raise _Unverifiable("payload.invoice_id missing or not found")
+    if str(inv.currency or ctx.base_currency()).upper() != ctx.base_currency():
+        raise _Unverifiable("foreign-currency invoice (engine excludes it)")
+    report = calculate_overdue_invoices(_single_invoice_data(ctx, inv), as_of)
+    days = next((o.days_overdue for o in report.invoices if str(o.invoice_id) == str(inv.id)), 0)
+    return Decimal(days), f"as_of={as_of.isoformat()}"
+
+
+def _check_expense_amount(ctx: _EvidenceContext, as_of: date) -> Tuple[Decimal, str]:
+    exp = ctx.expense()
+    if exp is None:
+        raise _Unverifiable("payload.expense_id missing or not found")
+    return Decimal(exp.amount), ""
+
+
+def _check_category_total(ctx: _EvidenceContext, as_of: date) -> Tuple[Decimal, str]:
+    from backend.services import read_api
+    from backend.services.engine_data_bridge import BridgeInputs, build_finance_data, normalise_category
+    from finance_engine.calculations import calculate_expenses
+    from finance_engine.periods import Period
+
+    p = ctx.payload
+    d_from, d_to = _parse_date(p.get("date_from")), _parse_date(p.get("date_to"))
+    raw_cat = str(p.get("category") or "").strip()
+    if not raw_cat or d_from is None or d_to is None:
+        raise _Unverifiable("payload.category, date_from and date_to are required")
+    cat_key = normalise_category(raw_cat)
+    if cat_key is None:
+        raise _Unverifiable(f"category '{raw_cat}' is not a finance-engine category")
+
+    biz = ctx.business() or _DEFAULT_BUSINESS
+    exps = read_api.fetch_expenses(ctx.db, ctx.business_id, start_date=d_from, end_date=d_to)
+    fd = build_finance_data(str(ctx.business_id), BridgeInputs(business=biz, expenses=exps)).data
+    report = calculate_expenses(fd, Period(label="custom", start=d_from, end=d_to))
+    actual = next((b.amount for b in report.incurred_by_category if b.key == cat_key), Decimal("0"))
+    return Decimal(str(actual)), f"category={cat_key}, window={d_from.isoformat()}..{d_to.isoformat()}"
+
+
+def _overdue_report(ctx: _EvidenceContext, as_of: date):
+    from finance_engine.calculations import calculate_overdue_invoices
+
+    return ctx._memo(f"overdue:{as_of.isoformat()}", lambda: calculate_overdue_invoices(ctx.tenant_data(), as_of))
+
+
+def _check_overdue_total(ctx: _EvidenceContext, as_of: date) -> Tuple[Decimal, str]:
+    return Decimal(str(_overdue_report(ctx, as_of).total_amount)), f"as_of={as_of.isoformat()}"
+
+
+def _check_overdue_count(ctx: _EvidenceContext, as_of: date) -> Tuple[Decimal, str]:
+    return Decimal(_overdue_report(ctx, as_of).count), f"as_of={as_of.isoformat()}"
+
+
+def _check_projected_balance(ctx: _EvidenceContext, as_of: date) -> Tuple[Decimal, str]:
+    from finance_engine.forecasting import forecast_cash_flow
+
+    target = _parse_date(ctx.payload.get("projected_date"))
+    if target is None:
+        raise _Unverifiable("payload.projected_date is required")
+    horizon = (target - as_of).days
+    if not 1 <= horizon <= MAX_FORECAST_HORIZON_DAYS:
+        raise _Unverifiable(f"horizon {horizon} days outside 1..{MAX_FORECAST_HORIZON_DAYS}")
+    report = forecast_cash_flow(ctx.tenant_data(), as_of, horizon)
+    return Decimal(str(report.projected_balance)), f"as_of={as_of.isoformat()}, horizon_days={horizon}"
+
+
+_METRIC_CHECKS: Dict[str, Callable[[_EvidenceContext, date], Tuple[Decimal, str]]] = {
+    "invoice_outstanding": _check_invoice_outstanding,
+    "invoice_days_overdue": _check_invoice_days_overdue,
+    "expense_amount": _check_expense_amount,
+    "category_total": _check_category_total,
+    "overdue_total": _check_overdue_total,
+    "overdue_count": _check_overdue_count,
+    "projected_balance": _check_projected_balance,
+}
+
+
 def verify_proposal_evidence(
     db: Session,
     *,
@@ -229,7 +411,8 @@ def verify_proposal_evidence(
 ) -> Tuple[Dict[str, Any], List[ValidationIssue]]:
     """
     Recompute verifiable evidence metrics via DB records + Member 3's finance_engine.
-    Any mismatch returns EVIDENCE_MISMATCH; unknown metrics are recorded as 'unverified'.
+    Any mismatch returns EVIDENCE_MISMATCH; malformed values on verifiable metrics return
+    PAYLOAD_INVALID; anything that cannot be recomputed is recorded as 'unverified'.
     """
     checks: List[Dict[str, Any]] = []
     issues: List[ValidationIssue] = []
@@ -238,126 +421,61 @@ def verify_proposal_evidence(
     if not evidence:
         return {"status": "verified", "checks": []}, []
 
-    biz = db.query(Business).filter(Business.id == business_id).first()
-
-    # Lazy-loaded scoped records only if needed by evidence metrics
-    inv_row: Optional[Invoice] = None
-    if payload.get("invoice_id"):
-        inv_row = db.scalars(
-            scoped(Invoice, business_id).where(Invoice.id == uuid.UUID(str(payload["invoice_id"])))
-        ).first()
-
-    exp_row: Optional[Expense] = None
-    if payload.get("expense_id"):
-        exp_row = db.scalars(
-            scoped(Expense, business_id).where(Expense.id == uuid.UUID(str(payload["expense_id"])))
-        ).first()
+    ctx = _EvidenceContext(db, business_id, payload or {})
 
     for idx, item in enumerate(evidence):
         metric = str(item.get("metric") or "").strip().lower()
-        claimed_dec = _to_decimal(item.get("value"))
-        as_of_d = _parse_as_of(item.get("as_of"))
+        check_fn = _METRIC_CHECKS.get(metric)
 
-        if metric == "invoice_outstanding" and inv_row is not None and claimed_dec is not None:
-            actual = Decimal(inv_row.amount_total) - Decimal(inv_row.amount_paid)
-            passed = abs(actual - claimed_dec) <= EVIDENCE_TOLERANCE
-            checks.append({
-                "name": "evidence:invoice_outstanding",
-                "passed": passed,
-                "detail": f"expected={actual}, claimed={claimed_dec}",
-            })
-            if not passed:
-                issues.append(ValidationIssue(
-                    code=ERR_EVIDENCE_MISMATCH,
-                    field=f"evidence[{idx}].value",
-                    message=f"invoice_outstanding mismatch: DB has {actual}, draft claims {claimed_dec}",
-                ))
-        elif metric == "invoice_days_overdue" and inv_row is not None and claimed_dec is not None:
-            from finance_engine.calculations import calculate_overdue_invoices
-
-            fd = _to_finance_data(
-                business_id=business_id,
-                biz=biz,
-                invoices=[inv_row],
-                expenses=[],
-            )
-            overdue_report = calculate_overdue_invoices(fd, as_of_d)
-            actual_days = Decimal("0")
-            for o_inv in overdue_report.invoices:
-                if str(o_inv.invoice_id) == str(inv_row.id):
-                    actual_days = Decimal(str(o_inv.days_overdue))
-                    break
-            passed = abs(actual_days - claimed_dec) <= EVIDENCE_TOLERANCE
-            checks.append({
-                "name": "evidence:invoice_days_overdue",
-                "passed": passed,
-                "detail": f"expected={actual_days}, claimed={claimed_dec}, as_of={as_of_d.isoformat()}",
-            })
-            if not passed:
-                issues.append(ValidationIssue(
-                    code=ERR_EVIDENCE_MISMATCH,
-                    field=f"evidence[{idx}].value",
-                    message=f"invoice_days_overdue mismatch: engine has {actual_days}, draft claims {claimed_dec}",
-                ))
-        elif metric == "expense_amount" and exp_row is not None and claimed_dec is not None:
-            actual = Decimal(exp_row.amount)
-            passed = abs(actual - claimed_dec) <= EVIDENCE_TOLERANCE
-            checks.append({
-                "name": "evidence:expense_amount",
-                "passed": passed,
-                "detail": f"expected={actual}, claimed={claimed_dec}",
-            })
-            if not passed:
-                issues.append(ValidationIssue(
-                    code=ERR_EVIDENCE_MISMATCH,
-                    field=f"evidence[{idx}].value",
-                    message=f"expense_amount mismatch: DB has {actual}, draft claims {claimed_dec}",
-                ))
-        elif (
-            metric == "category_total"
-            and claimed_dec is not None
-            and payload.get("category")
-            and payload.get("date_from")
-            and payload.get("date_to")
-        ):
-            from finance_engine.calculations import calculate_expenses
-            from finance_engine.periods import Period
-
-            d_from = date.fromisoformat(str(payload["date_from"])[:10])
-            d_to = date.fromisoformat(str(payload["date_to"])[:10])
-            cat = str(payload["category"]).strip()
-            exps = list(db.scalars(scoped(Expense, business_id)).all())
-            fd = _to_finance_data(
-                business_id=business_id,
-                biz=biz,
-                invoices=[],
-                expenses=exps,
-            )
-            exp_report = calculate_expenses(fd, Period(name="custom", start_date=d_from, end_date=d_to))
-            actual_cat = Decimal("0")
-            for cat_key, cat_amt in exp_report.by_category.items():
-                if str(cat_key).strip().lower() == cat.lower():
-                    actual_cat = Decimal(str(cat_amt))
-                    break
-            passed = abs(actual_cat - claimed_dec) <= EVIDENCE_TOLERANCE
-            checks.append({
-                "name": "evidence:category_total",
-                "passed": passed,
-                "detail": f"category={cat}, expected={actual_cat}, claimed={claimed_dec}",
-            })
-            if not passed:
-                issues.append(ValidationIssue(
-                    code=ERR_EVIDENCE_MISMATCH,
-                    field=f"evidence[{idx}].value",
-                    message=f"category_total mismatch: engine has {actual_cat}, draft claims {claimed_dec}",
-                ))
-        else:
+        if check_fn is None:
             has_unverified = True
-            checks.append({
-                "name": f"evidence:{metric or 'unknown'}",
-                "passed": False,
-                "detail": "unverified",
-            })
+            checks.append({"name": f"evidence:{metric or 'unknown'}", "passed": False, "detail": "unverified"})
+            continue
+
+        claimed = _to_decimal(item.get("value"))
+        if claimed is None:
+            issues.append(ValidationIssue(
+                code=ERR_PAYLOAD_INVALID,
+                field=f"evidence[{idx}].value",
+                message=f"{metric} value must be a finite number",
+            ))
+            continue
+
+        raw_as_of = item.get("as_of")
+        as_of_d = _parse_date(raw_as_of)
+        if raw_as_of not in (None, "") and as_of_d is None:
+            issues.append(ValidationIssue(
+                code=ERR_PAYLOAD_INVALID,
+                field=f"evidence[{idx}].as_of",
+                message="as_of must be a date in YYYY-MM-DD format",
+            ))
+            continue
+        as_of_d = as_of_d or date.today()
+
+        try:
+            actual, extra = check_fn(ctx, as_of_d)
+        except _Unverifiable as why:
+            has_unverified = True
+            checks.append({"name": f"evidence:{metric}", "passed": False, "detail": f"unverified: {why}"})
+            continue
+        except Exception as exc:  # engine/DB failure must never crash intake
+            logger.warning(f"proposal evidence check {metric} failed: {type(exc).__name__}")
+            has_unverified = True
+            checks.append({"name": f"evidence:{metric}", "passed": False, "detail": "unverified: verification_error"})
+            continue
+
+        passed = abs(actual - claimed) <= EVIDENCE_TOLERANCE
+        detail = f"expected={actual}, claimed={claimed}"
+        if extra:
+            detail = f"{detail}, {extra}"
+        checks.append({"name": f"evidence:{metric}", "passed": passed, "detail": detail})
+        if not passed:
+            source = "DB" if metric in ("invoice_outstanding", "expense_amount") else "engine"
+            issues.append(ValidationIssue(
+                code=ERR_EVIDENCE_MISMATCH,
+                field=f"evidence[{idx}].value",
+                message=f"{metric} mismatch: {source} has {actual}, draft claims {claimed}",
+            ))
 
     status_val = "unverified" if has_unverified else "verified"
     return {"status": status_val, "checks": checks}, issues

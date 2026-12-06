@@ -626,3 +626,20 @@ def test_reporting_agent_never_calls_finance_tools(mock_all_inputs):
             mock_tool_summary.assert_not_called()
             mock_tool_forecast.assert_not_called()
 
+
+def test_single_expense_anomaly_uses_singular_wording():
+    """Verify daily template uses singular '1 expense anomaly was detected' when anomalies_count is 1."""
+    exp_res = AgentResult(
+        agent_name="expense",
+        summary="1 anomaly detected.",
+        metrics={"anomalies_count": 1, "anomalies": []},
+        requires_approval=False,
+    )
+    result = reporting_agent(
+        business_id="biz_mock_001",
+        report_type="daily",
+        expense_result=exp_res,
+    )
+    assert "1 expense anomaly was detected" in result.summary
+    assert "1 expense anomalies were detected" not in result.summary
+

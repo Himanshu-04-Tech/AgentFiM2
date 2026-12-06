@@ -40,7 +40,7 @@ This document standardizes programmatic data access contracts for **Member 3 (Fi
 
 ### 2.2 `get_overdue_invoices`
 - **Owner**: Member 3 (Finance Engine)
-- **Data Source**: `backend.services.read_api.fetch_invoices(db, ctx, status="sent")`
+- **Data Source**: `backend.services.read_api.fetch_open_invoices(db, ctx, overdue_only=True, min_days_overdue=..., sort_by=..., limit=...)` (Day 12; replaces `fetch_invoices(status="sent")`, which missed partially paid invoices)
 - **Error Handling**: Returns `{ "error": { "code": "INVOICE_QUERY_FAILED", "message": "..." } }`.
 
 | Parameter | Type | Injected By | Description |
@@ -54,7 +54,7 @@ This document standardizes programmatic data access contracts for **Member 3 (Fi
 
 ### 2.3 `get_expense_anomalies`
 - **Owner**: Member 3 (Finance Engine)
-- **Data Source**: `backend.services.read_api.fetch_expenses(db, ctx, start_date=lookback_start)`
+- **Data Source**: `backend.services.read_api.fetch_expenses(db, ctx, start_date=lookback_start, category=..., min_amount=...)` (category matching ignores case)
 - **Error Handling**: Returns `{ "error": { "code": "ANOMALY_DETECTION_FAILED", "message": "..." } }`.
 
 | Parameter | Type | Injected By | Description |

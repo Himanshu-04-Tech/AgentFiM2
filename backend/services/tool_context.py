@@ -6,7 +6,7 @@ runtime and can NEVER be chosen, supplied, or overridden by the LLM or agent.
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 import uuid
 import zoneinfo
@@ -58,6 +58,8 @@ def build_tool_context(
             if hasattr(business, "timezone") and business.timezone:
                 tz_name = business.timezone
     except Exception:
+        # Unknown/malformed business: keep safe defaults (INR, UTC). Tenant scoping still
+        # uses the verified token's business_id, so this never widens access.
         pass
 
     # Resolve reference as_of date in the business tenant's local timezone

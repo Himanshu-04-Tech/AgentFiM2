@@ -14,7 +14,10 @@ import uuid
 from backend.integrations.mock_bank.generator import AccountFeed
 
 # Explicit interim keyword-to-category map (owned by M3's canonical rules).
-# Unknown narratives map to "" (blank category) — never invented.
+# Values MUST be canonical ExpenseCategory values (finance_engine.schema.canonical), and they
+# apply to OUTFLOWS ONLY (rule R-T01: category may only be set when direction = outflow).
+# Inflows (customer receipts, interest) are never categorised; unknown narratives map to ""
+# (blank category), never invented.
 INTERIM_KEYWORD_CATEGORY_MAP: Tuple[Tuple[str, str], ...] = (
     ("SALARY", "payroll"),
     ("PAYROLL", "payroll"),
@@ -24,16 +27,14 @@ INTERIM_KEYWORD_CATEGORY_MAP: Tuple[Tuple[str, str], ...] = (
     ("AIRTEL", "utilities"),
     ("POWER SUPPLY", "utilities"),
     ("ELECTRICITY", "utilities"),
-    ("STAPLES", "office_supplies"),
-    ("INTEREST CREDIT", "interest_income"),
-    ("INV SETTLEMENT", "sales"),
-    ("RECEIPT", "sales"),
-    ("ORDER PAYMENT", "sales"),
-    ("FREIGHT", "sales"),
+    ("STAPLES", "supplies"),
 )
 
 
-def infer_category(narrative: str) -> str:
+def infer_category(narrative: str, direction: str = "outflow") -> str:
+    """Canonical expense category for an OUTFLOW narrative; always "" for inflows (R-T01)."""
+    if (direction or "").strip().lower() != "outflow":
+        return ""
     upper = (narrative or "").upper()
     for kw, cat in INTERIM_KEYWORD_CATEGORY_MAP:
         if kw in upper:
@@ -95,7 +96,7 @@ def map_feeds_to_canonical_csv(
                 pos_amt_str,
                 row.narrative,
                 feed.account_name,
-                infer_category(row.narrative),
+                infer_category(row.narrative, txn_type),
                 row.counterparty,
                 row.bank_txn_id,
                 currency,

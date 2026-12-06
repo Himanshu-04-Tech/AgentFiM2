@@ -11,6 +11,7 @@ from typing import Any, Dict, Union
 from config.settings import settings
 from graph.state.agent_state import AgentState
 from graph.state.models import AgentResult
+from agents.number_guard import ai_text_numbers_are_valid, collect_valid_numbers
 from agents.tool_source import forecast_cash_flow, get_currency_symbol, get_financial_summary
 from agents.cashflow.prompts import (
     CASHFLOW_SYSTEM_PROMPT,
@@ -60,6 +61,8 @@ def cash_flow_agent(state: Union[AgentState, Dict[str, Any]]) -> AgentResult:
             horizon_days=horizon_days or 30,
             today=today,
         )
+        if financial_summary is None or cash_flow_forecast is None:
+            raise ValueError("Cash flow tool returned None")
     except Exception as tool_exc:
         logger.warning(
             "Cash flow tool execution failed: %s",
@@ -165,14 +168,27 @@ def cash_flow_agent(state: Union[AgentState, Dict[str, Any]]) -> AgentResult:
             )
             explanation = completion.choices[0].message.parsed
             if explanation is not None:
-                return AgentResult(
-                    agent_name="cashflow",
-                    summary=explanation.summary,
-                    metrics=metrics,  # copied straight from tool output!
-                    findings=explanation.findings,
-                    recommendations=explanation.recommendations,
-                    caveats=list(tool_warnings),
-                    requires_approval=False,
+                valid_numbers = collect_valid_numbers(
+                    metrics,
+                    extra_allowed=[cash_flow_forecast.horizon_days],
+                )
+                full_ai_text = " ".join([
+                    explanation.summary,
+                    *explanation.findings,
+                    *explanation.recommendations,
+                ])
+                if ai_text_numbers_are_valid(full_ai_text, valid_numbers):
+                    return AgentResult(
+                        agent_name="cashflow",
+                        summary=explanation.summary,
+                        metrics=metrics,  # copied straight from tool output!
+                        findings=explanation.findings,
+                        recommendations=explanation.recommendations,
+                        caveats=list(tool_warnings),
+                        requires_approval=False,
+                    )
+                logger.warning(
+                    "OpenAI cash flow text contained unverified figures. Using template fallback."
                 )
         except Exception as ai_exc:
             # Generic error logging without secrets or stack traces

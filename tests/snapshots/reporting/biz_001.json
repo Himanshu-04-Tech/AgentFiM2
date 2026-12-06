@@ -451,7 +451,7 @@
     },
     "report": {
       "agent_name": "reporting",
-      "summary": "Ending cash balance is ₹5,398.50 with net cash flow of -₹34,440.00. Operations show 2 overdue invoices total ₹50,300.00 and 1 expense anomalies were detected.",
+      "summary": "Ending cash balance is ₹5,398.50 with net cash flow of -₹34,440.00. Operations show 2 overdue invoices total ₹50,300.00 and 1 expense anomaly was detected.",
       "metrics": {
         "intelligence": {
           "cashflow": {
@@ -877,7 +877,7 @@
       "currency": "INR"
     },
     "chat_response": {
-      "summary": "Ending cash balance is ₹5,398.50 with net cash flow of -₹34,440.00. Operations show 2 overdue invoices total ₹50,300.00 and 1 expense anomalies were detected.",
+      "summary": "Ending cash balance is ₹5,398.50 with net cash flow of -₹34,440.00. Operations show 2 overdue invoices total ₹50,300.00 and 1 expense anomaly was detected.",
       "evidence": [
         {
           "label": "Cash Balance",

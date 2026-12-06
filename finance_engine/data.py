@@ -14,7 +14,7 @@ import threading
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel
 
@@ -123,6 +123,35 @@ _BUSINESS_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{0,63}$")
 _CACHE: Dict[tuple, Tuple[tuple, "FinanceData"]] = {}
 _CACHE_LOCK = threading.Lock()
 
+# Extra data sources tried when a business has no processed or raw/sample folder, e.g. the
+# backend's PostgreSQL bridge (backend/services/engine_data_bridge.py). Each loader takes a
+# validated business_id and returns FinanceData, or None for "not mine".
+_FALLBACK_LOADERS: List[Tuple[str, Callable[[str], Optional["FinanceData"]]]] = []
+
+
+def register_fallback_loader(name: str, loader: Callable[[str], Optional["FinanceData"]]) -> None:
+    """Register (or replace, by name) a fallback data source for load_business."""
+    with _CACHE_LOCK:
+        _FALLBACK_LOADERS[:] = [(n, f) for n, f in _FALLBACK_LOADERS if n != name]
+        _FALLBACK_LOADERS.append((name, loader))
+
+
+def unregister_fallback_loader(name: str) -> None:
+    with _CACHE_LOCK:
+        _FALLBACK_LOADERS[:] = [(n, f) for n, f in _FALLBACK_LOADERS if n != name]
+
+
+def _from_fallback_loaders(business_id: str) -> Optional["FinanceData"]:
+    with _CACHE_LOCK:
+        loaders = list(_FALLBACK_LOADERS)
+    for _name, loader in loaders:
+        data = loader(business_id)
+        if data is not None:
+            if data.business_id != business_id:
+                raise InvalidInputError("fallback loader returned data for a different business.")
+            return data
+    return None
+
 
 def validate_business_id(business_id: object) -> str:
     """
@@ -171,7 +200,9 @@ def load_business(business_id: str, processed_dir: Optional[Path] = None, auto_b
     1. data/processed/<id>/ (output of scripts/run_etl.py), if it exists
     2. otherwise, when `auto_build` is on, run the ETL IN MEMORY on data/raw/<id>/ or
        data/samples/<id>/ (whichever has a manifest.json). Nothing is written to disk.
-    3. otherwise BusinessNotFoundError
+    3. otherwise any registered fallback loader (register_fallback_loader), e.g. the backend's
+       PostgreSQL bridge for real tenants addressed by UUID
+    4. otherwise BusinessNotFoundError
 
     Results are cached per folder and re-loaded automatically when any file changes,
     so repeated tool calls in one query don't re-read the CSVs. Thread-safe.
@@ -188,6 +219,10 @@ def load_business(business_id: str, processed_dir: Optional[Path] = None, auto_b
     else:
         source = _source_folder(business_id) if auto_build else None
         if source is None:
+            # 3. registered fallbacks (e.g. backend database); they cache on their own
+            fallback = _from_fallback_loaders(business_id)
+            if fallback is not None:
+                return fallback
             # message is user-facing (agents, API): no absolute server paths
             raise BusinessNotFoundError(
                 f"no data for business '{business_id}': no processed data and no manifest.json in "

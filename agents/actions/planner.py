@@ -119,13 +119,13 @@ def plan_actions(
                 currency=currency,
             )
 
-        def _get_days_overdue(inv: Any) -> int:
+        def _sort_key(inv: Any) -> tuple:
             if isinstance(inv, dict):
-                return int(inv.get("days_overdue", 0))
-            return int(getattr(inv, "days_overdue", 0))
+                return (-int(inv.get("days_overdue", 0)), str(inv.get("invoice_id", "")))
+            return (-int(getattr(inv, "days_overdue", 0)), str(getattr(inv, "invoice_id", "")))
 
-        # Sort by days_overdue, highest first
-        sorted_invoices = sorted(raw_invoices, key=_get_days_overdue, reverse=True)
+        # Sort by days_overdue descending, then invoice_id ascending as tie-break
+        sorted_invoices = sorted(raw_invoices, key=_sort_key)
 
         caveats: List[str] = []
         if len(sorted_invoices) > 10:
