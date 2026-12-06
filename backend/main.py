@@ -49,6 +49,14 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # 0. Let agent finance tools read real (UUID) tenants from PostgreSQL
+    try:
+        from backend.services.engine_data_bridge import install as install_engine_data_bridge
+
+        install_engine_data_bridge()
+    except Exception as exc:  # finance_engine missing in a slim deployment: tools fall back to files
+        logger.warning(f"Engine data bridge not installed: {type(exc).__name__}")
+
     # 1. Request context (X-Request-ID), Server-Timing & Security headers middleware
     @app.middleware("http")
     async def request_context_and_security_headers_middleware(request: Request, call_next):

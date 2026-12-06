@@ -16,6 +16,7 @@ from backend.core.config import settings
 from backend.models.action_proposal import ActionProposal
 from backend.models.constants import PROPOSAL_STATUS_PENDING
 from backend.services.audit_service import record_event
+from backend.services.proposal_draft_adapter import adapt_agent_draft
 from backend.services.proposal_validation import (
     ERR_PAYLOAD_INVALID,
     ERR_PENDING_LIMIT_REACHED,
@@ -95,6 +96,15 @@ def persist_drafts(
                     "field": "drafts",
                     "message": f"Exceeded max {max_per_call} drafts per call",
                 }],
+            })
+            continue
+
+        # 0. Convert the action planner's own proposal shape into the draft contract
+        raw_draft, adapt_issues = adapt_agent_draft(db, business_id=business_id, raw_draft=raw_draft)
+        if adapt_issues:
+            rejected.append({
+                "index": idx,
+                "errors": [i.model_dump() for i in adapt_issues],
             })
             continue
 
