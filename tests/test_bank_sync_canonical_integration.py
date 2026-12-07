@@ -16,8 +16,9 @@ from backend.services import read_api
 from finance_engine.schema.canonical import ExpenseCategory
 from finance_engine.schema.validators import validate_dataset
 from tests.test_backend_day11_integration import _cleanup_tenant, _setup_tenant, client
+from tests.db_guard import requires_database
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, requires_database]
 
 
 def _sync(t, body):

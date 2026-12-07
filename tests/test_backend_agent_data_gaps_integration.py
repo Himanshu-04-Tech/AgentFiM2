@@ -17,8 +17,9 @@ from backend.main import app
 from backend.services import read_api
 from backend.services.engine_data_bridge import clear_cache, load_finance_data_from_db
 from tests.test_backend_read_integration import _import_fixture, _register_and_login
+from tests.db_guard import requires_database
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, requires_database]
 
 
 def _tenant_with_fixtures(client: TestClient):
