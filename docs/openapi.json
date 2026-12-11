@@ -1825,10 +1825,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Reference anchor date for calculations (defaults to today in business timezone)",
+              "description": "Reference anchor date for calculations (defaults to DEMO_AS_OF_DATE when set, otherwise today in business timezone)",
               "title": "As Of"
             },
-            "description": "Reference anchor date for calculations (defaults to today in business timezone)"
+            "description": "Reference anchor date for calculations (defaults to DEMO_AS_OF_DATE when set, otherwise today in business timezone)"
           },
           {
             "name": "compare_previous",
