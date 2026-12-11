@@ -5,6 +5,7 @@ Uses pydantic-settings to load environment variables from system environment
 or root .env file.
 """
 
+from datetime import date
 from pathlib import Path
 from typing import Any, List, Optional, Union
 from dotenv import load_dotenv
@@ -110,6 +111,18 @@ class Settings(BaseSettings):
     EMAIL_INVOICE_COOLDOWN_DAYS: int = 3
     EMAIL_MAX_PER_CUSTOMER_PER_DAY: int = 3
     EMAIL_OUTBOX_RETENTION_DAYS: int = 90
+
+    # Fixed demo reference date: the default "as of" date for financial summaries when the
+    # client doesn't send one. Same setting and default as config/settings.py, which the agents
+    # use, so the dashboard and the chat agree. Set it empty to use today's date (production).
+    DEMO_AS_OF_DATE: Optional[date] = date(2026, 11, 5)
+
+    @field_validator("DEMO_AS_OF_DATE", mode="before")
+    @classmethod
+    def parse_demo_as_of_date(cls, v: Any) -> Optional[Any]:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        return v.strip() if isinstance(v, str) else v
 
     @field_validator("EMAIL_ALLOWED_RECIPIENTS", "EMAIL_ALLOWED_LINK_DOMAINS", mode="before")
     @classmethod

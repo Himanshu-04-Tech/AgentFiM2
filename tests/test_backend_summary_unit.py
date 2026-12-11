@@ -303,3 +303,63 @@ def test_engine_failure_simulation_502():
         assert "Traceback" not in exc.value.detail["message"]
 
 
+
+
+def _summary_as_of_with_settings(demo_date, explicit_as_of=None):
+    """Run the summary service with a provider that records the as_of it receives."""
+    from unittest.mock import MagicMock, patch
+    from backend.schemas.canonical import DataRangeResponse, DataRangeSummary
+
+    seen = {}
+
+    class RecordingProvider:
+        def get_summary(self, **kwargs):
+            seen.update(kwargs)
+            raise RuntimeError("stop after recording")
+
+    mock_db = MagicMock()
+    mock_biz = MagicMock()
+    mock_biz.id = uuid.uuid4()
+    mock_biz.timezone = "Asia/Kolkata"
+    mock_biz.currency = "INR"
+    mock_biz.fiscal_year_start_month = 4
+    mock_db.get.return_value = mock_biz
+    coverage = DataRangeResponse(
+        transactions=DataRangeSummary(count=1),
+        invoices=DataRangeSummary(count=0),
+        expenses=DataRangeSummary(count=0),
+    )
+    svc = "backend.services.financial_summary_service"
+    with patch(f"{svc}.settings.DEMO_AS_OF_DATE", demo_date), \
+         patch(f"{svc}.get_accounts", return_value=[]), \
+         patch(f"{svc}.get_customers", return_value=[]), \
+         patch(f"{svc}.get_vendors", return_value=[]), \
+         patch(f"{svc}.get_data_range", return_value=coverage), \
+         patch(f"{svc}.fetch_invoices", return_value=[]), \
+         patch(f"{svc}.fetch_transactions", return_value=[]), \
+         patch(f"{svc}.fetch_expenses", return_value=[]):
+        with pytest.raises(HTTPException):
+            get_financial_summary_service(
+                db=mock_db, business_id=mock_biz.id, period="last_30_days",
+                as_of=explicit_as_of, provider=RecordingProvider(),
+            )
+    return seen
+
+
+def test_default_as_of_uses_demo_date_when_configured():
+    seen = _summary_as_of_with_settings(date(2026, 11, 5))
+    assert seen["as_of"] == date(2026, 11, 5)
+    assert seen["date_to"] == date(2026, 11, 5)
+    assert seen["date_from"] == date(2026, 10, 7)  # last_30_days ends on the demo date
+
+
+def test_explicit_as_of_overrides_demo_date():
+    seen = _summary_as_of_with_settings(date(2026, 11, 5), explicit_as_of=date(2026, 9, 30))
+    assert seen["as_of"] == date(2026, 9, 30)
+
+
+def test_default_as_of_falls_back_to_today_without_demo_date():
+    from zoneinfo import ZoneInfo
+
+    seen = _summary_as_of_with_settings(None)
+    assert seen["as_of"] == datetime.now(ZoneInfo("Asia/Kolkata")).date()

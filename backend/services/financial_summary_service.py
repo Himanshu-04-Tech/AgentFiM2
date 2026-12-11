@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from backend.core.config import settings
 from backend.models.businesses import Business
 from backend.schemas.financial_summary import (
     BusinessSummaryHeader,
@@ -68,7 +69,9 @@ def get_financial_summary_service(
     except Exception:
         biz_tz = ZoneInfo("Asia/Kolkata")
 
-    effective_as_of = as_of or datetime.now(biz_tz).date()
+    # Default anchor: the fixed demo date when configured (matches the agents), else today in
+    # the business timezone. An explicit ?as_of= always wins.
+    effective_as_of = as_of or settings.DEMO_AS_OF_DATE or datetime.now(biz_tz).date()
     currency = biz.currency or "INR"
     fy_month = getattr(biz, "fiscal_year_start_month", 4) or 4
 
